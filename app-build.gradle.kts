@@ -3,6 +3,41 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// App icon files are generated here so no extra files need uploading
+val resRoot = file("src/main/res")
+fun writeRes(path: String, text: String) {
+    val f = File(resRoot, path)
+    f.parentFile.mkdirs()
+    f.writeText(text.trimIndent())
+}
+writeRes("drawable/ic_launcher_fg.xml", """
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <group android:translateX="12" android:translateY="12">
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M17.71,7.71L12,2h-1v7.59L6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 11,14.41V22h1l5.71,-5.71 -4.3,-4.29 4.3,-4.29zM13,5.83l1.88,1.88L13,9.59V5.83zM14.88,16.29L13,18.17v-3.76l1.88,1.88z"/>
+    </group>
+</vector>
+""")
+writeRes("drawable/ic_launcher_bg.xml", """
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#0F766E"/>
+</shape>
+""")
+writeRes("mipmap-anydpi-v26/ic_launcher.xml", """
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_bg"/>
+    <foreground android:drawable="@drawable/ic_launcher_fg"/>
+</adaptive-icon>
+""")
+writeRes("mipmap-anydpi/ic_launcher.xml", """
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/ic_launcher_bg"/>
+    <item android:drawable="@drawable/ic_launcher_fg"/>
+</layer-list>
+""")
+
 android {
     namespace = "com.aoun.btchat"
     compileSdk = 34
@@ -11,8 +46,8 @@ android {
         applicationId = "com.aoun.btchat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
