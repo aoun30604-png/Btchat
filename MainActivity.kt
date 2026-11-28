@@ -8,10 +8,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothServerSocket
-import android.bluetooth.BluetoothSocket
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -32,20 +30,25 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.Vibrator
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
-import android.widget.AbsListView
-import android.widget.ArrayAdapter
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -54,14 +57,12 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
-import android.widget.Spinner
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileInputStream
-import java.io.IOException
 import java.io.InputStream
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -69,17 +70,18 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** One chat item (text, file or system note). */
+/** One chat item. */
 class Msg(val id: Long, val mine: Boolean, val text: String, val system: Boolean = false) {
-    var status = 1          // mine: 1 sent, 2 delivered, 3 seen
+    var peerId = ""
+    var status = 1          // mine: 0 waiting, 1 sent, 2 delivered, 3 seen
     var isFile = false
     var fileName = ""
     var fileSize = 0L
     var fileKind = 0        // 0 file, 1 image, 2 video, 3 audio
     var progress = 100
     var path: String? = null
-    var uri: Uri? = null
-    var thumb: Bitmap? = null
+    var ts = System.currentTimeMillis()
+    var unread = false
 }
 
 fun receivedDir(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "received")
@@ -89,7 +91,7 @@ fun mimeOf(name: String): String {
     return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
 }
 
-/** Lets other apps (gallery, PDF viewer, email...) read files received over Bluetooth. */
+/** Lets other apps (gallery, PDF viewer, email...) read files kept by the app. */
 class FileShareProvider : ContentProvider() {
     override fun onCreate() = true
 
@@ -191,7 +193,6 @@ class SplashView(ctx: Context) : View(ctx) {
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
 
-        // ----- globe and plane -----
         val cx = w / 2f
         val cy = h * 0.30f
         val r = min(w, h) * 0.17f
@@ -245,7 +246,6 @@ class SplashView(ctx: Context) : View(ctx) {
 
         if (front) drawPlane(c, ox(th), oy(th), heading, r * 0.28f, 255)
 
-        // ----- title -----
         val ta = ((t - 0.2f) / 0.2f).coerceIn(0f, 1f)
         p.style = Paint.Style.FILL
         p.textAlign = Paint.Align.CENTER
@@ -258,7 +258,6 @@ class SplashView(ctx: Context) : View(ctx) {
         p.color = Color.argb((200 * ta).toInt(), 204, 251, 241)
         c.drawText("Bluetooth messages & calls", cx, h * 0.57f + 26f * d, p)
 
-        // ----- two chats connected with Bluetooth -----
         val y0 = h * 0.77f
         val bw = w * 0.27f
         val bh = bw * 0.62f
@@ -324,46 +323,70 @@ class SplashView(ctx: Context) : View(ctx) {
 }
 
 @SuppressLint("MissingPermission")
-class MainActivity : Activity() {
+class MainActivity : Activity(), UiListener {
     private val teal = Color.parseColor("#0F766E")
     private val tealDark = Color.parseColor("#115E59")
     private val tealLight = Color.parseColor("#CCFBF1")
     private val pageBg = Color.parseColor("#F1F5F9")
     private val ink = Color.parseColor("#0F172A")
     private val gray = Color.parseColor("#64748B")
+    private val line = Color.parseColor("#E2E8F0")
     private val green = Color.parseColor("#16A34A")
     private val red = Color.parseColor("#DC2626")
+    private val palette = intArrayOf(
+        Color.parseColor("#0F766E"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"),
+        Color.parseColor("#DB2777"), Color.parseColor("#EA580C"), Color.parseColor("#CA8A04"),
+        Color.parseColor("#16A34A"), Color.parseColor("#0891B2")
+    )
     private val M = ViewGroup.LayoutParams.MATCH_PARENT
     private val W = ViewGroup.LayoutParams.WRAP_CONTENT
 
-    private lateinit var bt: BluetoothAdapter
     private lateinit var audio: AudioManager
-    private lateinit var status: TextView
-    private lateinit var spinner: Spinner
-    private lateinit var card: LinearLayout
-    private lateinit var hostBtn: Button
-    private lateinit var connectBtn: Button
-    private lateinit var callBtn: TextView
-    private lateinit var speakerBtn: TextView
-    private lateinit var input: EditText
-    private lateinit var list: ListView
-    private lateinit var listAdapter: BaseAdapter
+    private lateinit var frame: FrameLayout
+    private lateinit var body: FrameLayout
+    private val handler = Handler(Looper.getMainLooper())
 
-    private val msgs = ArrayList<Msg>()
-    private var devices: List<BluetoothDevice> = emptyList()
-    @Volatile private var link: BtLink? = null
-    @Volatile private var server: BluetoothServerSocket? = null
-    @Volatile private var cancelled = false
+    private var screen = 0          // 0 home, 1 chat, 2 add phone
+    private var tab = 0             // 0 chats, 1 calls, 2 me
+    private var chatPeer = ""
     private var resumed = false
-    private val pendingSeen = ArrayList<Long>()
-    private val idGen = AtomicLong(System.currentTimeMillis() * 1000L)
-    private var speakerOn = false
-    private var ringDialog: AlertDialog? = null
-    private var peer = ""
 
-    private fun newId() = idGen.incrementAndGet()
+    // home
+    private var tabContent: FrameLayout? = null
+    private var homeSub: TextView? = null
+    private val tabIcons = ArrayList<TextView>()
+    private val tabTexts = ArrayList<TextView>()
+    private var contactList = ArrayList<Contact>()
+    private val lastMsgs = HashMap<String, Msg>()
+    private val unreads = HashMap<String, Int>()
+    private var chatsAdapter: BaseAdapter? = null
+    private var chatsEmpty: TextView? = null
+    private var callList = ArrayList<CallLog>()
+    private var callsAdapter: BaseAdapter? = null
+    private var callsEmpty: TextView? = null
+
+    // chat
+    private val chatMsgs = ArrayList<Msg>()
+    private var chatAdapter: BaseAdapter? = null
+    private var chatStatus: TextView? = null
+    private var offlineBar: TextView? = null
+    private var chatInput: EditText? = null
+    private val thumbs = HashMap<Long, Bitmap>()
+    private val thumbReq = HashSet<Long>()
+
+    // call screen
+    private var callView: View? = null
+    private var callTimerTv: TextView? = null
+    private var ringtone: Ringtone? = null
+    private var vib: Vibrator? = null
+    private var tone: ToneGenerator? = null
+    private var speakerOn = false
+    private var muted = false
+    private var lastCallState = 0
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
 
     private fun rounded(color: Int, r: Int) = GradientDrawable().apply {
         setColor(color)
@@ -374,206 +397,6 @@ class MainActivity : Activity() {
         shape = GradientDrawable.OVAL
         setColor(color)
     }
-
-    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
-
-    // ---------- events coming from the Bluetooth link ----------
-
-    private val events = object : LinkEvents {
-        override fun onText(id: Long, text: String) {
-            runOnUiThread {
-                msgs.add(Msg(id, false, text))
-                refresh()
-                seenOrQueue(id)
-            }
-        }
-
-        override fun onAck(id: Long, status: Int) {
-            runOnUiThread {
-                val m = msgs.find { it.mine && it.id == id }
-                if (m != null && status + 1 > m.status) {
-                    m.status = status + 1
-                    refresh()
-                }
-            }
-        }
-
-        override fun onFileStart(id: Long, name: String, size: Long, kind: Int) {
-            runOnUiThread {
-                val m = Msg(id, false, "")
-                m.isFile = true
-                m.fileName = name
-                m.fileSize = size
-                m.fileKind = kind
-                m.progress = 0
-                msgs.add(m)
-                refresh()
-            }
-        }
-
-        override fun onFileProgress(id: Long, percent: Int) {
-            runOnUiThread {
-                val m = msgs.find { !it.mine && it.isFile && it.id == id }
-                if (m != null) {
-                    m.progress = percent
-                    refresh()
-                }
-            }
-        }
-
-        override fun onFileDone(id: Long, path: String) {
-            runOnUiThread {
-                val m = msgs.find { !it.mine && it.isFile && it.id == id }
-                if (m != null) {
-                    m.progress = 100
-                    m.path = path
-                    refresh()
-                    seenOrQueue(id)
-                    if (m.fileKind == 1) {
-                        Thread {
-                            m.thumb = thumbFrom { FileInputStream(path) }
-                            runOnUiThread { refresh() }
-                        }.start()
-                    }
-                }
-            }
-        }
-
-        override fun onCallState(st: Int) {
-            runOnUiThread { applyCallState(st) }
-        }
-
-        override fun onNote(text: String) {
-            sys(text)
-        }
-
-        override fun onClosed() {
-            runOnUiThread {
-                link = null
-                sys("Disconnected")
-                connected(false)
-            }
-        }
-    }
-
-    private fun refresh() = listAdapter.notifyDataSetChanged()
-
-    private fun seenOrQueue(id: Long) {
-        if (resumed) link?.sendAck(id, 2) else pendingSeen.add(id)
-    }
-
-    // ---------- lifecycle ----------
-
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-        val a = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
-        if (a == null) {
-            toast("This phone has no Bluetooth")
-            finish()
-            return
-        }
-        bt = a
-        audio = getSystemService(AUDIO_SERVICE) as AudioManager
-        window.statusBarColor = tealDark
-
-        val content = buildUi()
-        val frame = FrameLayout(this)
-        frame.addView(content, ViewGroup.LayoutParams(M, M))
-        val splash = SplashView(this)
-        frame.addView(splash, ViewGroup.LayoutParams(M, M))
-        setContentView(frame)
-        addMsg(Msg(0L, false, "Welcome! 1) Pair both phones in Bluetooth settings. 2) On phone A tap Host. 3) On phone B choose phone A and tap Connect.", true))
-
-        var done = false
-        splash.start {
-            if (!done) {
-                done = true
-                splash.animate().alpha(0f).setDuration(350).withEndAction {
-                    frame.removeView(splash)
-                    askPermissions()
-                }.start()
-            }
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        resumed = true
-        if (pendingSeen.isNotEmpty()) {
-            for (id in pendingSeen) link?.sendAck(id, 2)
-            pendingSeen.clear()
-        }
-        if (this::spinner.isInitialized && hasBtPerm() && bt.isEnabled) loadDevices()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        resumed = false
-    }
-
-    // ---------- permissions ----------
-
-    private fun hasBtPerm() =
-        Build.VERSION.SDK_INT < 31 ||
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-
-    private fun askPermissions() {
-        val need = ArrayList<String>()
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            need.add(Manifest.permission.RECORD_AUDIO)
-        if (!hasBtPerm()) need.add(Manifest.permission.BLUETOOTH_CONNECT)
-        if (need.isEmpty()) afterPermissions() else requestPermissions(need.toTypedArray(), 1)
-    }
-
-    override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
-        if (!hasBtPerm()) {
-            sys("Bluetooth permission is needed. Open phone Settings > Apps > BT Chat > Permissions and allow it.")
-        } else {
-            afterPermissions()
-        }
-    }
-
-    private fun afterPermissions() {
-        if (!bt.isEnabled) {
-            startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2)
-        } else {
-            loadDevices()
-        }
-    }
-
-    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
-        super.onActivityResult(req, res, data)
-        if (req == 10 && res == RESULT_OK) {
-            val u = data?.data
-            if (u != null) sendFileUri(u)
-            return
-        }
-        if (hasBtPerm() && bt.isEnabled) loadDevices()
-    }
-
-    private fun ready(): Boolean {
-        if (!hasBtPerm()) {
-            sys("Please allow the Bluetooth permission first.")
-            askPermissions()
-            return false
-        }
-        if (!bt.isEnabled) {
-            startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2)
-            return false
-        }
-        return true
-    }
-
-    private fun loadDevices() {
-        devices = bt.bondedDevices.toList()
-        val names = if (devices.isEmpty()) listOf("No paired phone yet")
-        else devices.map { it.name ?: it.address }
-        val old = spinner.selectedItemPosition
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-        if (old >= 0 && old < names.size) spinner.setSelection(old)
-    }
-
-    // ---------- UI ----------
 
     private fun label(t: String, size: Float, color: Int) = TextView(this).apply {
         text = t
@@ -592,211 +415,796 @@ class MainActivity : Activity() {
         setOnClickListener { click() }
     }
 
+    private fun fmtTime(ts: Long): String =
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ts))
+
+    private fun fmtDay(ts: Long): String {
+        val now = java.util.Calendar.getInstance()
+        val t = java.util.Calendar.getInstance()
+        t.timeInMillis = ts
+        val same = now.get(java.util.Calendar.YEAR) == t.get(java.util.Calendar.YEAR) &&
+            now.get(java.util.Calendar.DAY_OF_YEAR) == t.get(java.util.Calendar.DAY_OF_YEAR)
+        return if (same) fmtTime(ts)
+        else java.text.SimpleDateFormat("dd MMM", java.util.Locale.getDefault()).format(java.util.Date(ts))
+    }
+
+    private fun fmtDur(s: Long): String = "%d:%02d".format(s / 60, s % 60)
+
     private fun fmtSize(n: Long): String = when {
         n < 1024 -> "$n B"
         n < 1024 * 1024 -> "%.1f KB".format(n / 1024.0)
         else -> "%.1f MB".format(n / 1048576.0)
     }
 
-    private fun buildUi(): LinearLayout {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pageBg)
-        }
+    private fun colorFor(key: String): Int = palette[(key.hashCode() and 0x7fffffff) % palette.size]
 
-        val header = LinearLayout(this).apply {
-            setBackgroundColor(teal)
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(12), dp(12))
+    private fun avatar(name: String, key: String, size: Int, online: Boolean): View {
+        val f = FrameLayout(this)
+        val tv = TextView(this)
+        tv.text = if (name.isEmpty()) "?" else name.substring(0, 1).uppercase()
+        tv.gravity = Gravity.CENTER
+        tv.setTextColor(Color.WHITE)
+        tv.textSize = size * 0.4f
+        tv.setTypeface(null, Typeface.BOLD)
+        tv.background = circle(colorFor(key))
+        f.addView(tv, FrameLayout.LayoutParams(dp(size), dp(size)))
+        if (online) {
+            val dot = View(this)
+            val g = GradientDrawable()
+            g.shape = GradientDrawable.OVAL
+            g.setColor(green)
+            g.setStroke(dp(2), Color.WHITE)
+            dot.background = g
+            f.addView(dot, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.END or Gravity.BOTTOM))
         }
-        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(label("BT Chat", 20f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) })
-        status = label("Not connected", 13f, tealLight)
-        titleCol.addView(status)
-        header.addView(titleCol, lp(0, W, 1f))
-
-        speakerBtn = label("Speaker: OFF", 12f, Color.WHITE).apply {
-            background = rounded(tealDark, 16)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            visibility = View.GONE
-            setOnClickListener {
-                speakerOn = !speakerOn
-                audio.isSpeakerphoneOn = speakerOn
-                text = if (speakerOn) "Speaker: ON" else "Speaker: OFF"
-            }
-        }
-        header.addView(speakerBtn, lp(W, W).apply { rightMargin = dp(10) })
-
-        callBtn = label("\uD83D\uDCDE", 22f, Color.WHITE).apply {
-            gravity = Gravity.CENTER
-            background = circle(green)
-            setOnClickListener { onCallTap() }
-        }
-        header.addView(callBtn, lp(dp(46), dp(46)))
-        root.addView(header, lp(M, W))
-
-        card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(Color.WHITE, 16)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-        card.addView(label("Choose your paired phone", 14f, gray))
-        spinner = Spinner(this)
-        card.addView(spinner, lp(M, W))
-        val row = LinearLayout(this)
-        hostBtn = btn("Host (wait)", tealLight, tealDark) { host() }
-        connectBtn = btn("Connect", teal, Color.WHITE) { connect() }
-        row.addView(hostBtn, lp(0, W, 1f).apply { rightMargin = dp(6) })
-        row.addView(connectBtn, lp(0, W, 1f).apply { leftMargin = dp(6) })
-        card.addView(row, lp(M, W).apply { topMargin = dp(8) })
-        val pair = label("Pair a new phone (opens Bluetooth settings)", 14f, teal).apply {
-            setPadding(0, dp(12), 0, 0)
-            setOnClickListener { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-        }
-        card.addView(pair)
-        root.addView(card, lp(M, W).apply { setMargins(dp(12), dp(12), dp(12), dp(4)) })
-
-        listAdapter = object : BaseAdapter() {
-            override fun getCount() = msgs.size
-            override fun getItem(i: Int): Any = msgs[i]
-            override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, p: ViewGroup?): View {
-                val m = msgs[i]
-                val row2 = LinearLayout(this@MainActivity).apply {
-                    setPadding(dp(10), dp(3), dp(10), dp(3))
-                    gravity = if (m.system) Gravity.CENTER_HORIZONTAL else if (m.mine) Gravity.END else Gravity.START
-                }
-                if (m.system) {
-                    row2.addView(label(m.text, 12f, gray).apply {
-                        gravity = Gravity.CENTER
-                        setPadding(dp(10), dp(4), dp(10), dp(4))
-                    })
-                    return row2
-                }
-                val fg = if (m.mine) Color.WHITE else ink
-                val bubble = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = rounded(if (m.mine) teal else Color.WHITE, 16)
-                    setPadding(dp(12), dp(8), dp(12), dp(6))
-                }
-                if (m.isFile) {
-                    val th = m.thumb
-                    if (th != null) {
-                        val iv = ImageView(this@MainActivity)
-                        iv.setImageBitmap(th)
-                        iv.adjustViewBounds = true
-                        iv.maxWidth = dp(220)
-                        iv.maxHeight = dp(260)
-                        iv.scaleType = ImageView.ScaleType.FIT_CENTER
-                        bubble.addView(iv, lp(W, W))
-                    }
-                    val icon = when (m.fileKind) {
-                        1 -> "\uD83D\uDDBC "
-                        2 -> "\uD83C\uDFAC "
-                        3 -> "\uD83C\uDFB5 "
-                        else -> "\uD83D\uDCC4 "
-                    }
-                    bubble.addView(label(icon + m.fileName, 15f, fg).apply { maxWidth = dp(220) })
-                    val sub = if (m.progress < 100) "${m.progress}%  " + fmtSize(m.fileSize)
-                    else fmtSize(m.fileSize) + "  \u2022  tap to open"
-                    bubble.addView(label(sub, 12f, if (m.mine) tealLight else gray))
-                    if (m.progress < 100) {
-                        val pb = ProgressBar(this@MainActivity, null, android.R.attr.progressBarStyleHorizontal)
-                        pb.max = 100
-                        pb.progress = m.progress
-                        bubble.addView(pb, lp(dp(200), W))
-                    }
-                } else {
-                    bubble.addView(label(m.text, 16f, fg).apply {
-                        maxWidth = (resources.displayMetrics.widthPixels * 0.72f).toInt()
-                    })
-                }
-                if (m.mine) {
-                    val tickColor = if (m.status >= 3) Color.parseColor("#7DD3FC") else tealLight
-                    bubble.addView(
-                        label(if (m.status >= 2) "\u2713\u2713" else "\u2713", 11f, tickColor).apply {
-                            gravity = Gravity.END
-                        }, lp(M, W)
-                    )
-                }
-                row2.addView(bubble)
-                return row2
-            }
-        }
-        list = ListView(this).apply {
-            divider = null
-            dividerHeight = 0
-            transcriptMode = AbsListView.TRANSCRIPT_MODE_ALWAYS_SCROLL
-            adapter = listAdapter
-            setOnItemClickListener { _, _, pos, _ -> openMsg(msgs[pos]) }
-            setOnItemLongClickListener { _, _, pos, _ ->
-                shareMsg(msgs[pos])
-                true
-            }
-        }
-        root.addView(list, lp(M, 0, 1f))
-
-        val bar = LinearLayout(this).apply {
-            setBackgroundColor(Color.WHITE)
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        val attach = label("\uD83D\uDCCE", 22f, ink).apply {
-            gravity = Gravity.CENTER
-            background = circle(pageBg)
-            setOnClickListener { showAttachMenu() }
-        }
-        bar.addView(attach, lp(dp(46), dp(46)).apply { rightMargin = dp(8) })
-        input = EditText(this).apply {
-            hint = "Type a message"
-            isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_SEND
-            background = rounded(pageBg, 22)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_SEND) {
-                    sendMsg()
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-        bar.addView(input, lp(0, W, 1f))
-        val send = label("\u27A4", 22f, Color.WHITE).apply {
-            gravity = Gravity.CENTER
-            background = circle(teal)
-            setOnClickListener { sendMsg() }
-        }
-        bar.addView(send, lp(dp(46), dp(46)).apply { leftMargin = dp(8) })
-        root.addView(bar, lp(M, W))
-        return root
+        return f
     }
 
-    // ---------- messages ----------
+    // ================= lifecycle =================
 
-    private fun addMsg(m: Msg) = runOnUiThread {
-        msgs.add(m)
-        refresh()
-    }
-
-    private fun sys(t: String) = addMsg(Msg(0L, false, t, true))
-
-    private fun sendMsg() {
-        val t = input.text.toString().trim()
-        if (t.isEmpty()) return
-        val l = link
-        if (l == null) {
-            sys("Not connected yet.")
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        Hub.init(this)
+        if (Hub.bt == null) {
+            toast("This phone has no Bluetooth")
+            finish()
             return
         }
-        val id = newId()
-        l.sendText(id, t)
-        addMsg(Msg(id, true, t))
-        input.text.clear()
+        audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        window.statusBarColor = tealDark
+        frame = FrameLayout(this)
+        body = FrameLayout(this)
+        frame.addView(body, FrameLayout.LayoutParams(M, M))
+        val splash = SplashView(this)
+        frame.addView(splash, FrameLayout.LayoutParams(M, M))
+        setContentView(frame)
+        showHome()
+        Hub.start()
+        var done = false
+        splash.start {
+            if (!done) {
+                done = true
+                splash.animate().alpha(0f).setDuration(350).withEndAction {
+                    frame.removeView(splash)
+                    askPermissions()
+                }.start()
+            }
+        }
     }
 
-    // ---------- photos, videos, files ----------
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        Hub.ui = this
+        refreshCurrent()
+        renderCall()
+        if (screen == 1) Hub.markRead(chatPeer)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        resumed = false
+        if (Hub.ui === this) Hub.ui = null
+    }
+
+    override fun onBackPressed() {
+        if (callView != null) return
+        if (screen != 0) showHome() else super.onBackPressed()
+    }
+
+    // ================= permissions =================
+
+    private fun hasBtPerm() =
+        Build.VERSION.SDK_INT < 31 ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    private fun askPermissions() {
+        val need = ArrayList<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.RECORD_AUDIO)
+        if (!hasBtPerm()) need.add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (need.isEmpty()) afterPermissions() else requestPermissions(need.toTypedArray(), 1)
+    }
+
+    override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
+        if (!hasBtPerm()) {
+            toast("Bluetooth permission is needed. Open phone Settings > Apps > BT Chat > Permissions and allow it.")
+        } else {
+            afterPermissions()
+        }
+    }
+
+    private fun afterPermissions() {
+        val a = Hub.bt
+        if (a != null && !a.isEnabled) {
+            startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2)
+        }
+        refreshCurrent()
+    }
+
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        if (req == 10 && res == RESULT_OK) {
+            val u = data?.data
+            if (u != null && chatPeer.isNotEmpty()) Hub.sendFile(chatPeer, u)
+        }
+    }
+
+    // ================= UiListener =================
+
+    override fun onContactsChanged() {
+        runOnUiThread { refreshCurrent() }
+    }
+
+    override fun onMessagesChanged(peerId: String) {
+        runOnUiThread { refreshCurrent() }
+    }
+
+    override fun onCallStateChanged() {
+        runOnUiThread {
+            renderCall()
+            refreshCurrent()
+        }
+    }
+
+    override fun onCallsChanged() {
+        runOnUiThread { refreshCurrent() }
+    }
+
+    override fun onNote(text: String) {
+        runOnUiThread { toast(text) }
+    }
+
+    override fun isViewing(peerId: String): Boolean = resumed && screen == 1 && chatPeer == peerId
+
+    private fun refreshCurrent() {
+        if (!this::body.isInitialized) return
+        when (screen) {
+            0 -> refreshHome()
+            1 -> reloadChat()
+        }
+    }
+
+    private fun setScreen(v: View) {
+        body.removeAllViews()
+        body.addView(v, FrameLayout.LayoutParams(M, M))
+    }
+
+    private fun simpleHeader(title: String, onBack: () -> Unit): View {
+        val h = LinearLayout(this)
+        h.setBackgroundColor(teal)
+        h.gravity = Gravity.CENTER_VERTICAL
+        h.setPadding(dp(8), dp(14), dp(12), dp(14))
+        h.addView(label("\u2190", 24f, Color.WHITE).apply {
+            setPadding(dp(8), 0, dp(14), 0)
+            setOnClickListener { onBack() }
+        })
+        h.addView(label(title, 20f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) })
+        return h
+    }
+
+    // ================= home =================
+
+    private fun showHome() {
+        screen = 0
+        chatPeer = ""
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(pageBg)
+
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.VERTICAL
+        header.setBackgroundColor(teal)
+        header.setPadding(dp(18), dp(14), dp(18), dp(14))
+        header.addView(label("BT Chat", 24f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) })
+        val sub = label("", 13f, tealLight)
+        homeSub = sub
+        header.addView(sub)
+        root.addView(header, lp(M, W))
+
+        val content = FrameLayout(this)
+        tabContent = content
+        root.addView(content, lp(M, 0, 1f))
+
+        val bar = LinearLayout(this)
+        bar.setBackgroundColor(Color.WHITE)
+        tabIcons.clear()
+        tabTexts.clear()
+        val icons = arrayOf("\uD83D\uDCAC", "\uD83D\uDCDE", "\uD83D\uDC64")
+        val names = arrayOf("Chats", "Calls", "Me")
+        for (i in 0..2) {
+            val item = LinearLayout(this)
+            item.orientation = LinearLayout.VERTICAL
+            item.gravity = Gravity.CENTER
+            item.setPadding(0, dp(8), 0, dp(8))
+            val ic = label(icons[i], 20f, gray)
+            val tx = label(names[i], 11f, gray)
+            tabIcons.add(ic)
+            tabTexts.add(tx)
+            item.addView(ic)
+            item.addView(tx)
+            item.setOnClickListener {
+                tab = i
+                showTab()
+            }
+            bar.addView(item, lp(0, W, 1f))
+        }
+        root.addView(bar, lp(M, W))
+        setScreen(root)
+        showTab()
+    }
+
+    private fun showTab() {
+        val c = tabContent ?: return
+        c.removeAllViews()
+        for (i in 0..2) {
+            tabTexts[i].setTextColor(if (i == tab) teal else gray)
+            tabTexts[i].setTypeface(null, if (i == tab) Typeface.BOLD else Typeface.NORMAL)
+        }
+        when (tab) {
+            0 -> c.addView(buildChats(), FrameLayout.LayoutParams(M, M))
+            1 -> c.addView(buildCalls(), FrameLayout.LayoutParams(M, M))
+            else -> c.addView(buildMe(), FrameLayout.LayoutParams(M, M))
+        }
+        updateHomeSub()
+    }
+
+    private fun updateHomeSub() {
+        val n = Hub.onlineCount()
+        homeSub?.text = "You: " + Hub.myName + "  \u2022  ID " + Hub.myId + "  \u2022  " + n + " online"
+    }
+
+    private fun refreshHome() {
+        updateHomeSub()
+        if (tab == 0) reloadContacts() else if (tab == 1) reloadCalls()
+    }
+
+    // ----- chats tab -----
+
+    private fun buildChats(): View {
+        val f = FrameLayout(this)
+        val lv = ListView(this)
+        lv.divider = null
+        lv.dividerHeight = 0
+        chatsAdapter = object : BaseAdapter() {
+            override fun getCount() = contactList.size
+            override fun getItem(i: Int): Any = contactList[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View = contactRow(contactList[i])
+        }
+        lv.adapter = chatsAdapter
+        lv.setOnItemClickListener { _, _, pos, _ -> showChat(contactList[pos].peerId) }
+        lv.setOnItemLongClickListener { _, _, pos, _ ->
+            contactMenu(contactList[pos])
+            true
+        }
+        f.addView(lv, FrameLayout.LayoutParams(M, M))
+        val empty = label("No contacts yet.\nTap + to add a paired phone.", 15f, gray)
+        empty.gravity = Gravity.CENTER
+        chatsEmpty = empty
+        f.addView(empty, FrameLayout.LayoutParams(M, M))
+        val fab = label("+", 30f, Color.WHITE)
+        fab.gravity = Gravity.CENTER
+        fab.background = circle(teal)
+        fab.setOnClickListener { showAdd() }
+        val flp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.END or Gravity.BOTTOM)
+        flp.setMargins(0, 0, dp(18), dp(18))
+        f.addView(fab, flp)
+        reloadContacts()
+        return f
+    }
+
+    private fun reloadContacts() {
+        val l = Hub.db.contacts()
+        lastMsgs.clear()
+        unreads.clear()
+        for (c in l) {
+            val m = Hub.db.lastMsg(c.peerId)
+            if (m != null) lastMsgs[c.peerId] = m
+            unreads[c.peerId] = Hub.db.unreadCount(c.peerId)
+        }
+        l.sortByDescending {
+            (if (Hub.isOnline(it.peerId)) (1L shl 60) else 0L) + (lastMsgs[it.peerId]?.ts ?: it.lastSeen)
+        }
+        contactList = l
+        chatsAdapter?.notifyDataSetChanged()
+        chatsEmpty?.visibility = if (l.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun contactRow(c: Contact): View {
+        val online = Hub.isOnline(c.peerId)
+        val last = lastMsgs[c.peerId]
+        val unread = unreads[c.peerId] ?: 0
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.setBackgroundColor(Color.WHITE)
+        val row = LinearLayout(this)
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(14), dp(10), dp(14), dp(10))
+        row.addView(avatar(c.name, c.peerId, 50, online))
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+        mid.setPadding(dp(12), 0, dp(8), 0)
+        val nm = label(c.name, 16f, ink)
+        nm.setTypeface(null, Typeface.BOLD)
+        nm.maxLines = 1
+        nm.ellipsize = TextUtils.TruncateAt.END
+        mid.addView(nm)
+        val preview = when {
+            last == null -> if (online) "online" else "Tap to chat"
+            last.isFile -> "\uD83D\uDCCE " + last.fileName
+            else -> last.text
+        }
+        val pv = label(preview, 14f, if (online && last == null) green else gray)
+        pv.maxLines = 1
+        pv.ellipsize = TextUtils.TruncateAt.END
+        mid.addView(pv)
+        row.addView(mid, lp(0, W, 1f))
+        val right = LinearLayout(this)
+        right.orientation = LinearLayout.VERTICAL
+        right.gravity = Gravity.END
+        right.addView(label(fmtDay(last?.ts ?: c.lastSeen), 11f, if (unread > 0) teal else gray))
+        if (unread > 0) {
+            val b = label(unread.toString(), 11f, Color.WHITE)
+            b.gravity = Gravity.CENTER
+            b.background = rounded(teal, 10)
+            b.setPadding(dp(7), dp(1), dp(7), dp(1))
+            right.addView(b, lp(W, W).apply { topMargin = dp(4) })
+        }
+        row.addView(right)
+        wrap.addView(row)
+        val div = View(this)
+        div.setBackgroundColor(line)
+        wrap.addView(div, lp(M, 1).apply { leftMargin = dp(76) })
+        return wrap
+    }
+
+    private fun contactMenu(c: Contact) {
+        AlertDialog.Builder(this)
+            .setTitle(c.name)
+            .setItems(arrayOf("Clear chat", "Delete contact and chat")) { _, which ->
+                if (which == 0) Hub.clearChat(c.peerId) else Hub.deleteContact(c.peerId)
+            }
+            .show()
+    }
+
+    // ----- calls tab -----
+
+    private fun buildCalls(): View {
+        val f = FrameLayout(this)
+        val lv = ListView(this)
+        lv.divider = null
+        lv.dividerHeight = 0
+        callsAdapter = object : BaseAdapter() {
+            override fun getCount() = callList.size
+            override fun getItem(i: Int): Any = callList[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View = callRow(callList[i])
+        }
+        lv.adapter = callsAdapter
+        lv.setOnItemClickListener { _, _, pos, _ -> startCall(callList[pos].peerId) }
+        lv.setOnItemLongClickListener { _, _, pos, _ ->
+            val cl = callList[pos]
+            AlertDialog.Builder(this)
+                .setTitle(cl.name)
+                .setItems(arrayOf("Delete this entry", "Clear all call history")) { _, which ->
+                    if (which == 0) Hub.db.deleteCall(cl.cid) else Hub.db.clearCalls()
+                    reloadCalls()
+                }
+                .show()
+            true
+        }
+        f.addView(lv, FrameLayout.LayoutParams(M, M))
+        val empty = label("No calls yet.", 15f, gray)
+        empty.gravity = Gravity.CENTER
+        callsEmpty = empty
+        f.addView(empty, FrameLayout.LayoutParams(M, M))
+        reloadCalls()
+        return f
+    }
+
+    private fun reloadCalls() {
+        callList = Hub.db.calls()
+        callsAdapter?.notifyDataSetChanged()
+        callsEmpty?.visibility = if (callList.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun callRow(c: CallLog): View {
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.setBackgroundColor(Color.WHITE)
+        val row = LinearLayout(this)
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(14), dp(10), dp(14), dp(10))
+        row.addView(avatar(c.name, c.peerId, 46, false))
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+        mid.setPadding(dp(12), 0, dp(8), 0)
+        val nm = label(c.name, 16f, if (c.dir == 2) red else ink)
+        nm.setTypeface(null, Typeface.BOLD)
+        mid.addView(nm)
+        val what = when (c.dir) {
+            0 -> "\u2199 Incoming"
+            1 -> "\u2197 Outgoing"
+            else -> "\u2199 Missed"
+        }
+        val extra = if (c.dur > 0) "  \u2022  " + fmtDur(c.dur) else ""
+        mid.addView(label(what + extra, 13f, if (c.dir == 2) red else gray))
+        row.addView(mid, lp(0, W, 1f))
+        row.addView(label(fmtDay(c.ts), 12f, gray))
+        wrap.addView(row)
+        val div = View(this)
+        div.setBackgroundColor(line)
+        wrap.addView(div, lp(M, 1).apply { leftMargin = dp(72) })
+        return wrap
+    }
+
+    // ----- me tab -----
+
+    private fun buildMe(): View {
+        val sv = ScrollView(this)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(16), dp(16), dp(16), dp(16))
+
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.gravity = Gravity.CENTER_HORIZONTAL
+        card.background = rounded(Color.WHITE, 16)
+        card.setPadding(dp(16), dp(20), dp(16), dp(20))
+        card.addView(avatar(Hub.myName, Hub.myId, 84, false))
+        val idv = label("ID " + Hub.myId, 14f, gray)
+        idv.setPadding(0, dp(10), 0, dp(14))
+        card.addView(idv)
+        val nameIn = EditText(this)
+        nameIn.setText(Hub.myName)
+        nameIn.hint = "Your name"
+        nameIn.isSingleLine = true
+        nameIn.background = rounded(pageBg, 12)
+        nameIn.setPadding(dp(14), dp(10), dp(14), dp(10))
+        card.addView(nameIn, lp(M, W))
+        card.addView(btn("Save name", teal, Color.WHITE) {
+            val n = nameIn.text.toString().trim()
+            if (n.isNotEmpty()) {
+                Hub.setName(n)
+                toast("Saved")
+                updateHomeSub()
+            }
+        }, lp(M, W).apply { topMargin = dp(10) })
+        col.addView(card, lp(M, W))
+
+        val info = label(
+            "How it works\n\n" +
+                "\u2022 Pair a phone once in Bluetooth settings, then tap Add phone.\n" +
+                "\u2022 After that, phones you added connect automatically whenever they are in range and BT Chat is open.\n" +
+                "\u2022 Messages are saved on this phone. If a contact is offline, your message waits and is sent when they come back.",
+            14f, ink
+        )
+        info.background = rounded(Color.WHITE, 16)
+        info.setPadding(dp(16), dp(14), dp(16), dp(14))
+        col.addView(info, lp(M, W).apply { topMargin = dp(14) })
+        col.addView(btn("Add a phone", tealLight, tealDark) { showAdd() }, lp(M, W).apply { topMargin = dp(14) })
+        col.addView(btn("Open Bluetooth settings", tealLight, tealDark) {
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        }, lp(M, W).apply { topMargin = dp(8) })
+        sv.addView(col)
+        return sv
+    }
+
+    // ================= add phone =================
+
+    private fun showAdd() {
+        screen = 2
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(pageBg)
+        root.addView(simpleHeader("Add a phone") { showHome() }, lp(M, W))
+        val hint = label(
+            "Choose a phone you have already paired in Bluetooth settings. BT Chat must be open on that phone.",
+            13f, gray
+        )
+        hint.setPadding(dp(16), dp(12), dp(16), dp(8))
+        root.addView(hint, lp(M, W))
+        val status = label("", 14f, teal)
+        status.setPadding(dp(16), 0, dp(16), dp(8))
+
+        val devs = Hub.bondedDevices()
+        val lv = ListView(this)
+        lv.divider = null
+        lv.dividerHeight = 0
+        lv.adapter = object : BaseAdapter() {
+            override fun getCount() = devs.size
+            override fun getItem(i: Int): Any = devs[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View {
+                val d = devs[i]
+                val nm = d.name ?: d.address
+                val r = LinearLayout(this@MainActivity)
+                r.gravity = Gravity.CENTER_VERTICAL
+                r.setBackgroundColor(Color.WHITE)
+                r.setPadding(dp(14), dp(12), dp(14), dp(12))
+                r.addView(avatar(nm, d.address, 44, false))
+                val col = LinearLayout(this@MainActivity)
+                col.orientation = LinearLayout.VERTICAL
+                col.setPadding(dp(12), 0, 0, 0)
+                col.addView(label(nm, 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+                col.addView(label(d.address, 12f, gray))
+                r.addView(col)
+                return r
+            }
+        }
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val d = devs[pos]
+            status.text = "Connecting to " + (d.name ?: d.address) + "..."
+            Thread {
+                val ok = Hub.dial(d, true)
+                runOnUiThread {
+                    if (ok) {
+                        toast("Connected")
+                        showHome()
+                    } else {
+                        status.text = "Could not connect. Open BT Chat on that phone and try again."
+                    }
+                }
+            }.start()
+        }
+        root.addView(lv, lp(M, 0, 1f))
+        if (devs.isEmpty()) {
+            root.addView(label("No paired phones found. Pair one first.", 14f, red).apply {
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+            }, lp(M, W))
+        }
+        root.addView(status, lp(M, W))
+        root.addView(btn("Pair a new phone (Bluetooth settings)", tealLight, tealDark) {
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        }, lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), dp(14)) })
+        setScreen(root)
+    }
+
+    // ================= chat =================
+
+    private fun showChat(peer: String) {
+        screen = 1
+        chatPeer = peer
+        val c = Hub.db.contact(peer)
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(pageBg)
+
+        val header = LinearLayout(this)
+        header.setBackgroundColor(teal)
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.setPadding(dp(8), dp(10), dp(12), dp(10))
+        header.addView(label("\u2190", 24f, Color.WHITE).apply {
+            setPadding(dp(8), 0, dp(10), 0)
+            setOnClickListener { showHome() }
+        })
+        header.addView(avatar(c?.name ?: "?", peer, 40, false))
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(10), 0, 0, 0)
+        col.addView(label(c?.name ?: "Unknown", 17f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) })
+        val st = label("", 12f, tealLight)
+        chatStatus = st
+        col.addView(st)
+        header.addView(col, lp(0, W, 1f))
+        val callB = label("\uD83D\uDCDE", 22f, Color.WHITE)
+        callB.gravity = Gravity.CENTER
+        callB.background = circle(green)
+        callB.setOnClickListener { startCall(peer) }
+        header.addView(callB, lp(dp(42), dp(42)).apply { rightMargin = dp(8) })
+        val menuB = label("\u22EE", 24f, Color.WHITE)
+        menuB.gravity = Gravity.CENTER
+        menuB.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setItems(arrayOf("Clear chat", "Delete contact and chat")) { _, which ->
+                    if (which == 0) Hub.clearChat(peer) else {
+                        Hub.deleteContact(peer)
+                        showHome()
+                    }
+                }
+                .show()
+        }
+        header.addView(menuB, lp(dp(36), dp(42)))
+        root.addView(header, lp(M, W))
+
+        chatAdapter = object : BaseAdapter() {
+            override fun getCount() = chatMsgs.size
+            override fun getItem(i: Int): Any = chatMsgs[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View = bubbleRow(chatMsgs[i])
+        }
+        val lv = ListView(this)
+        lv.divider = null
+        lv.dividerHeight = 0
+        lv.transcriptMode = android.widget.AbsListView.TRANSCRIPT_MODE_ALWAYS_SCROLL
+        lv.adapter = chatAdapter
+        lv.setOnItemClickListener { _, _, pos, _ -> openMsg(chatMsgs[pos]) }
+        lv.setOnItemLongClickListener { _, _, pos, _ ->
+            msgMenu(chatMsgs[pos])
+            true
+        }
+        root.addView(lv, lp(M, 0, 1f))
+
+        val off = label("Offline. Messages will be sent when this contact is back in range.", 12f, Color.parseColor("#92400E"))
+        off.setBackgroundColor(Color.parseColor("#FEF3C7"))
+        off.gravity = Gravity.CENTER
+        off.setPadding(dp(10), dp(6), dp(10), dp(6))
+        offlineBar = off
+        root.addView(off, lp(M, W))
+
+        val bar = LinearLayout(this)
+        bar.setBackgroundColor(Color.WHITE)
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.setPadding(dp(10), dp(8), dp(10), dp(8))
+        val attach = label("\uD83D\uDCCE", 22f, ink)
+        attach.gravity = Gravity.CENTER
+        attach.background = circle(pageBg)
+        attach.setOnClickListener { showAttachMenu() }
+        bar.addView(attach, lp(dp(46), dp(46)).apply { rightMargin = dp(8) })
+        val input = EditText(this)
+        input.hint = "Type a message"
+        input.isSingleLine = true
+        input.imeOptions = EditorInfo.IME_ACTION_SEND
+        input.background = rounded(pageBg, 22)
+        input.setPadding(dp(16), dp(10), dp(16), dp(10))
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendMsg()
+                true
+            } else {
+                false
+            }
+        }
+        chatInput = input
+        bar.addView(input, lp(0, W, 1f))
+        val send = label("\u27A4", 22f, Color.WHITE)
+        send.gravity = Gravity.CENTER
+        send.background = circle(teal)
+        send.setOnClickListener { sendMsg() }
+        bar.addView(send, lp(dp(46), dp(46)).apply { leftMargin = dp(8) })
+        root.addView(bar, lp(M, W))
+
+        setScreen(root)
+        reloadChat()
+        Hub.markRead(peer)
+    }
+
+    private fun reloadChat() {
+        if (screen != 1) return
+        chatMsgs.clear()
+        chatMsgs.addAll(Hub.db.msgs(chatPeer))
+        chatAdapter?.notifyDataSetChanged()
+        val c = Hub.db.contact(chatPeer)
+        val on = Hub.isOnline(chatPeer)
+        val seen = c?.lastSeen ?: 0L
+        chatStatus?.text = if (on) "online" else if (seen > 0) "last seen " + fmtDay(seen) else "offline"
+        offlineBar?.visibility = if (on) View.GONE else View.VISIBLE
+        if (resumed) Hub.markRead(chatPeer)
+    }
+
+    private fun sendMsg() {
+        val inp = chatInput ?: return
+        val t = inp.text.toString().trim()
+        if (t.isEmpty()) return
+        Hub.sendText(chatPeer, t)
+        inp.text.clear()
+    }
+
+    private fun thumbFrom(open: () -> InputStream?): Bitmap? = try {
+        val o = BitmapFactory.Options()
+        o.inJustDecodeBounds = true
+        open()?.use { BitmapFactory.decodeStream(it, null, o) }
+        var s = 1
+        while (o.outWidth / s > 600 || o.outHeight / s > 600) s *= 2
+        val o2 = BitmapFactory.Options()
+        o2.inSampleSize = s
+        open()?.use { BitmapFactory.decodeStream(it, null, o2) }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun thumbFor(m: Msg): Bitmap? {
+        val p = m.path ?: return null
+        if (m.fileKind != 1 || m.progress < 100) return null
+        val key = m.id * 2 + (if (m.mine) 1 else 0)
+        val t = thumbs[key]
+        if (t != null) return t
+        if (thumbReq.add(key)) {
+            Thread {
+                val b = thumbFrom { FileInputStream(p) }
+                if (b != null) {
+                    runOnUiThread {
+                        thumbs[key] = b
+                        chatAdapter?.notifyDataSetChanged()
+                    }
+                }
+            }.start()
+        }
+        return null
+    }
+
+    private fun bubbleRow(m: Msg): View {
+        val row = LinearLayout(this)
+        row.setPadding(dp(10), dp(3), dp(10), dp(3))
+        row.gravity = if (m.mine) Gravity.END else Gravity.START
+        val fg = if (m.mine) Color.WHITE else ink
+        val bubble = LinearLayout(this)
+        bubble.orientation = LinearLayout.VERTICAL
+        bubble.background = rounded(if (m.mine) teal else Color.WHITE, 16)
+        bubble.setPadding(dp(12), dp(8), dp(12), dp(6))
+        if (m.isFile) {
+            val th = thumbFor(m)
+            if (th != null) {
+                val iv = ImageView(this)
+                iv.setImageBitmap(th)
+                iv.adjustViewBounds = true
+                iv.maxWidth = dp(220)
+                iv.maxHeight = dp(260)
+                iv.scaleType = ImageView.ScaleType.FIT_CENTER
+                bubble.addView(iv, lp(W, W))
+            }
+            val icon = when (m.fileKind) {
+                1 -> "\uD83D\uDDBC "
+                2 -> "\uD83C\uDFAC "
+                3 -> "\uD83C\uDFB5 "
+                else -> "\uD83D\uDCC4 "
+            }
+            val nm = label(icon + m.fileName, 15f, fg)
+            nm.maxWidth = dp(220)
+            bubble.addView(nm)
+            val sub = if (m.progress < 100) m.progress.toString() + "%  " + fmtSize(m.fileSize)
+            else fmtSize(m.fileSize) + "  \u2022  tap to open"
+            bubble.addView(label(sub, 12f, if (m.mine) tealLight else gray))
+            if (m.progress < 100) {
+                val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                pb.max = 100
+                pb.progress = m.progress
+                bubble.addView(pb, lp(dp(200), W))
+            }
+        } else {
+            val tv = label(m.text, 16f, fg)
+            tv.maxWidth = (resources.displayMetrics.widthPixels * 0.72f).toInt()
+            bubble.addView(tv)
+        }
+        val tm = fmtTime(m.ts)
+        val foot: TextView
+        if (m.mine) {
+            val tick = when (m.status) {
+                0 -> "\uD83D\uDD52"
+                1 -> "\u2713"
+                else -> "\u2713\u2713"
+            }
+            foot = label("$tm  $tick", 11f, if (m.status >= 3) Color.parseColor("#7DD3FC") else tealLight)
+            foot.gravity = Gravity.END
+        } else {
+            foot = label(tm, 11f, gray)
+            foot.gravity = Gravity.START
+        }
+        bubble.addView(foot, lp(M, W))
+        row.addView(bubble)
+        return row
+    }
 
     private fun showAttachMenu() {
         AlertDialog.Builder(this)
@@ -815,98 +1223,16 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun queryNameSize(uri: Uri): Pair<String, Long> {
-        var name = "file"
-        var size = 0L
-        try {
-            val c = contentResolver.query(uri, null, null, null, null)
-            if (c != null) {
-                c.use {
-                    if (it.moveToFirst()) {
-                        val ni = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val si = it.getColumnIndex(OpenableColumns.SIZE)
-                        if (ni >= 0) name = it.getString(ni) ?: name
-                        if (si >= 0 && !it.isNull(si)) size = it.getLong(si)
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return Pair(name, size)
-    }
-
-    private fun thumbFrom(open: () -> InputStream?): Bitmap? = try {
-        val o = BitmapFactory.Options()
-        o.inJustDecodeBounds = true
-        open()?.use { BitmapFactory.decodeStream(it, null, o) }
-        var s = 1
-        while (o.outWidth / s > 600 || o.outHeight / s > 600) s *= 2
-        val o2 = BitmapFactory.Options()
-        o2.inSampleSize = s
-        open()?.use { BitmapFactory.decodeStream(it, null, o2) }
-    } catch (e: Exception) {
-        null
-    }
-
-    private fun sendFileUri(uri: Uri) {
-        val l = link
-        if (l == null) {
-            sys("Connect to a phone first, then send files.")
-            return
-        }
-        val ns = queryNameSize(uri)
-        val name = ns.first
-        val size = ns.second
-        val mime = contentResolver.getType(uri) ?: ""
-        val kind = when {
-            mime.startsWith("image/") -> 1
-            mime.startsWith("video/") -> 2
-            mime.startsWith("audio/") -> 3
-            else -> 0
-        }
-        val id = newId()
-        val m = Msg(id, true, "")
-        m.isFile = true
-        m.fileName = name
-        m.fileSize = size
-        m.fileKind = kind
-        m.progress = 0
-        m.uri = uri
-        addMsg(m)
-        Thread {
-            try {
-                if (kind == 1) {
-                    m.thumb = thumbFrom { contentResolver.openInputStream(uri) }
-                    runOnUiThread { refresh() }
-                }
-                val ins = contentResolver.openInputStream(uri) ?: throw IOException("cannot open file")
-                l.sendFile(id, name, size, kind, ins) { pct ->
-                    runOnUiThread {
-                        m.progress = pct
-                        refresh()
-                    }
-                }
-            } catch (e: Exception) {
-                sys("Could not send: ${e.message}")
-            }
-        }.start()
-    }
-
     private fun msgUri(m: Msg): Uri? {
-        val p = m.path
-        return if (p != null) Uri.parse("content://com.aoun.btchat.files/" + Uri.encode(File(p).name)) else m.uri
-    }
-
-    private fun msgMime(m: Msg, u: Uri): String {
-        val p = m.path
-        return if (p != null) mimeOf(p) else (contentResolver.getType(u) ?: "*/*")
+        val p = m.path ?: return null
+        return Uri.parse("content://com.aoun.btchat.files/" + Uri.encode(File(p).name))
     }
 
     private fun openMsg(m: Msg) {
         if (!m.isFile || m.progress < 100) return
         val u = msgUri(m) ?: return
         val i = Intent(Intent.ACTION_VIEW)
-        i.setDataAndType(u, msgMime(m, u))
+        i.setDataAndType(u, mimeOf(m.fileName))
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         try {
             startActivity(i)
@@ -916,12 +1242,11 @@ class MainActivity : Activity() {
     }
 
     private fun shareMsg(m: Msg) {
-        if (m.system) return
         val i = Intent(Intent.ACTION_SEND)
         if (m.isFile) {
             if (m.progress < 100) return
             val u = msgUri(m) ?: return
-            i.type = msgMime(m, u)
+            i.type = mimeOf(m.fileName)
             i.putExtra(Intent.EXTRA_STREAM, u)
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } else {
@@ -935,146 +1260,199 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- connecting ----------
-
-    private fun setBusy(busy: Boolean) {
-        connectBtn.isEnabled = !busy
-        hostBtn.isEnabled = !busy
-        hostBtn.text = "Host (wait)"
-    }
-
-    private fun host() {
-        if (!ready()) return
-        if (server != null) {
-            cancelled = true
-            try { server?.close() } catch (_: IOException) { }
-            return
-        }
-        cancelled = false
-        Thread {
-            try {
-                val ss = bt.listenUsingInsecureRfcommWithServiceRecord("BtChat", APP_UUID)
-                server = ss
-                runOnUiThread {
-                    hostBtn.text = "Stop waiting"
-                    connectBtn.isEnabled = false
-                }
-                sys("Waiting for the other phone... now tap Connect on it.")
-                val s = ss.accept()
-                server = null
-                try { ss.close() } catch (_: IOException) { }
-                attach(s)
-            } catch (e: IOException) {
-                server = null
-                if (!cancelled) sys("Host error: ${e.message}")
-                runOnUiThread { setBusy(false) }
-            }
-        }.start()
-    }
-
-    private fun connect() {
-        if (!ready()) return
-        if (devices.isEmpty()) {
-            sys("No paired phone yet. Tap 'Pair a new phone' first.")
-            return
-        }
-        val d = devices[spinner.selectedItemPosition]
-        setBusy(true)
-        sys("Connecting to ${d.name ?: d.address}...")
-        Thread {
-            bt.cancelDiscovery()
-            var s: BluetoothSocket? = null
-            try {
-                s = d.createInsecureRfcommSocketToServiceRecord(APP_UUID)
-                s.connect()
-            } catch (e: IOException) {
-                try { s?.close() } catch (_: IOException) { }
-                try {
-                    val m = d.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                    s = m.invoke(d, 1) as BluetoothSocket
-                    s.connect()
-                } catch (e2: Exception) {
-                    sys("Could not connect. Make sure the other phone tapped 'Host' first, then try again.")
-                    runOnUiThread { setBusy(false) }
-                    return@Thread
+    private fun msgMenu(m: Msg) {
+        val items = if (m.isFile) arrayOf("Share / Email", "Delete") else arrayOf("Copy", "Share / Email", "Delete")
+        AlertDialog.Builder(this)
+            .setItems(items) { _, which ->
+                val act = items[which]
+                when (act) {
+                    "Copy" -> {
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("message", m.text))
+                        toast("Copied")
+                    }
+                    "Share / Email" -> shareMsg(m)
+                    else -> Hub.deleteMessage(m)
                 }
             }
-            attach(s!!)
-        }.start()
+            .show()
     }
 
-    private fun attach(s: BluetoothSocket) {
-        val l = BtLink(s, receivedDir(this), events)
-        link = l
-        peer = l.peerName()
-        l.start()
-        runOnUiThread {
-            connected(true)
-            sys("Connected to $peer")
-        }
-    }
+    // ================= calling =================
 
-    private fun connected(on: Boolean) {
-        card.visibility = if (on) View.GONE else View.VISIBLE
-        setBusy(false)
-        applyCallState(0)
-    }
-
-    // ---------- calling ----------
-
-    private fun onCallTap() {
-        val l = link
-        if (l == null) {
-            sys("Connect to a phone first, then you can call.")
+    private fun startCall(peer: String) {
+        if (!Hub.isOnline(peer)) {
+            toast("This contact is offline.")
             return
         }
-        if (l.state == 0) l.requestCall() else l.endCall()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            toast("Please allow the microphone, then try again.")
+            askPermissions()
+            return
+        }
+        if (!Hub.call(peer)) toast("Cannot start a call right now.")
     }
 
-    private fun applyCallState(st: Int) {
-        ringDialog?.dismiss()
-        ringDialog = null
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (Hub.callState == 3 && Hub.callConnectedAt > 0) {
+                callTimerTv?.text = fmtDur((System.currentTimeMillis() - Hub.callConnectedAt) / 1000)
+                handler.postDelayed(this, 1000)
+            }
+        }
+    }
+
+    private fun callAction(icon: String, caption: String, bg: Int, fg: Int, click: () -> Unit): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        val b = label(icon, 26f, fg)
+        b.gravity = Gravity.CENTER
+        b.background = circle(bg)
+        b.setOnClickListener { click() }
+        col.addView(b, lp(dp(68), dp(68)))
+        col.addView(label(caption, 13f, Color.WHITE).apply { setPadding(0, dp(8), 0, 0) })
+        return col
+    }
+
+    private fun stopRing() {
+        try { ringtone?.stop() } catch (_: Exception) { }
+        ringtone = null
+        try { vib?.cancel() } catch (_: Exception) { }
+        vib = null
+        try {
+            tone?.stopTone()
+            tone?.release()
+        } catch (_: Exception) {
+        }
+        tone = null
+    }
+
+    private fun startRingtone() {
+        try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val r = RingtoneManager.getRingtone(this, uri)
+            if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
+            r.play()
+            ringtone = r
+        } catch (_: Exception) {
+        }
+        try {
+            val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
+            v.vibrate(longArrayOf(0, 800, 700), 0)
+            vib = v
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startRingback() {
+        try {
+            val t = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
+            t.startTone(ToneGenerator.TONE_SUP_RINGTONE)
+            tone = t
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun renderCall() {
+        if (!this::frame.isInitialized) return
+        val st = Hub.callState
+        if (st == 0) {
+            val old = callView
+            if (old != null) {
+                frame.removeView(old)
+                callView = null
+            }
+            stopRing()
+            handler.removeCallbacks(ticker)
+            audio.mode = AudioManager.MODE_NORMAL
+            audio.isSpeakerphoneOn = false
+            speakerOn = false
+            muted = false
+            lastCallState = 0
+            return
+        }
+        if (st == lastCallState && callView != null) return
+        lastCallState = st
+        val old = callView
+        if (old != null) frame.removeView(old)
+
+        val peer = Hub.callPeer ?: ""
+        val name = Hub.db.contact(peer)?.name ?: "Unknown"
+        val v = FrameLayout(this)
+        v.isClickable = true
+        v.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.parseColor("#042F2E"), Color.parseColor("#0F766E"))
+        )
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+
+        val top = LinearLayout(this)
+        top.orientation = LinearLayout.VERTICAL
+        top.gravity = Gravity.CENTER
+        top.addView(avatar(name, peer, 120, false))
+        top.addView(label(name, 28f, Color.WHITE).apply {
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(18), 0, dp(6))
+        })
+        val stTv = label(
+            when (st) {
+                1 -> "Calling..."
+                2 -> "Incoming call"
+                else -> "Connected"
+            }, 16f, tealLight
+        )
+        callTimerTv = stTv
+        top.addView(stTv)
+        col.addView(top, lp(M, 0, 1f))
+
+        val controls = LinearLayout(this)
+        controls.gravity = Gravity.CENTER
+        controls.setPadding(dp(20), 0, dp(20), dp(56))
+        val dim = Color.parseColor("#33FFFFFF")
+        if (st == 2) {
+            controls.addView(callAction("\u2716", "Decline", red, Color.WHITE) { Hub.hangup() })
+            controls.addView(View(this), lp(dp(70), dp(1)))
+            controls.addView(callAction("\uD83D\uDCDE", "Accept", green, Color.WHITE) { Hub.acceptCall() })
+        } else {
+            controls.addView(callAction("\uD83C\uDFA4", if (muted) "Muted" else "Mute", if (muted) Color.WHITE else dim, if (muted) ink else Color.WHITE) {
+                muted = Hub.toggleMute()
+                lastCallState = -1
+                renderCall()
+            })
+            controls.addView(View(this), lp(dp(28), dp(1)))
+            controls.addView(callAction("\uD83D\uDD0A", if (speakerOn) "Speaker on" else "Speaker", if (speakerOn) Color.WHITE else dim, if (speakerOn) ink else Color.WHITE) {
+                speakerOn = !speakerOn
+                audio.isSpeakerphoneOn = speakerOn
+                lastCallState = -1
+                renderCall()
+            })
+            controls.addView(View(this), lp(dp(28), dp(1)))
+            controls.addView(callAction("\u2716", "End", red, Color.WHITE) { Hub.hangup() })
+        }
+        col.addView(controls, lp(M, W))
+        v.addView(col, FrameLayout.LayoutParams(M, M))
+        frame.addView(v, FrameLayout.LayoutParams(M, M))
+        callView = v
+
+        stopRing()
         when (st) {
-            0 -> {
-                callBtn.text = "\uD83D\uDCDE"
-                callBtn.background = circle(green)
-                speakerBtn.visibility = View.GONE
-                audio.mode = AudioManager.MODE_NORMAL
-                audio.isSpeakerphoneOn = false
-                status.text = if (link != null) "Connected to $peer" else "Not connected"
-            }
-            1 -> {
-                callBtn.text = "\u2716"
-                callBtn.background = circle(red)
-                status.text = "Calling $peer..."
-            }
-            2 -> {
-                callBtn.text = "\u2716"
-                callBtn.background = circle(red)
-                status.text = "Incoming call..."
-                ringDialog = AlertDialog.Builder(this)
-                    .setTitle("Incoming call")
-                    .setMessage("$peer is calling you")
-                    .setCancelable(false)
-                    .setPositiveButton("Accept") { _, _ -> link?.accept() }
-                    .setNegativeButton("Decline") { _, _ -> link?.endCall() }
-                    .show()
-            }
+            2 -> startRingtone()
+            1 -> startRingback()
             3 -> {
-                callBtn.text = "\u2716"
-                callBtn.background = circle(red)
-                status.text = "In call with $peer"
-                speakerBtn.visibility = View.VISIBLE
-                speakerBtn.text = if (speakerOn) "Speaker: ON" else "Speaker: OFF"
                 audio.mode = AudioManager.MODE_IN_COMMUNICATION
                 audio.isSpeakerphoneOn = speakerOn
+                handler.removeCallbacks(ticker)
+                handler.post(ticker)
             }
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        link?.endCall()
-        try { server?.close() } catch (_: IOException) { }
+        stopRing()
+        handler.removeCallbacks(ticker)
+        if (Hub.ui === this) Hub.ui = null
     }
 }
