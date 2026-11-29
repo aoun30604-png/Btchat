@@ -49,6 +49,16 @@ import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.webkit.MimeTypeMap
+import android.content.ComponentName
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.PowerManager
+import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.WindowManager
+import android.widget.Switch
+import java.io.IOException
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -99,7 +109,7 @@ class FileShareProvider : ContentProvider() {
         File(receivedDir(context!!), File(uri.lastPathSegment ?: "x").name)
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(target(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+        ParcelFileDescriptor.open(target(uri), ParcelFileDescriptor.parseMode(mode))
 
     override fun query(
         uri: Uri, projection: Array<out String>?, selection: String?,
@@ -384,6 +394,17 @@ class MainActivity : Activity(), UiListener {
     private var muted = false
     private var lastCallState = 0
 
+    // voice messages / camera
+    private var recorder: MediaRecorder? = null
+    private var recFile: File? = null
+    private var recStart = 0L
+    private var recBar: LinearLayout? = null
+    private var recTimer: TextView? = null
+    private var barView: View? = null
+    private var player: MediaPlayer? = null
+    private var playingId = 0L
+    private var capFile: File? = null
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
@@ -480,6 +501,7 @@ class MainActivity : Activity(), UiListener {
         setContentView(frame)
         showHome()
         Hub.start()
+        handleIntent(intent)
         var done = false
         splash.start {
             if (!done) {
@@ -498,12 +520,17 @@ class MainActivity : Activity(), UiListener {
         Hub.ui = this
         refreshCurrent()
         renderCall()
-        if (screen == 1) Hub.markRead(chatPeer)
+        if (screen == 1) {
+            Hub.markRead(chatPeer)
+            Notif.cancelMessage(chatPeer)
+        }
     }
 
     override fun onPause() {
         super.onPause()
         resumed = false
+        if (recorder != null) finishRecording(false)
+        stopPlay()
         if (Hub.ui === this) Hub.ui = null
     }
 
@@ -523,6 +550,9 @@ class MainActivity : Activity(), UiListener {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             need.add(Manifest.permission.RECORD_AUDIO)
         if (!hasBtPerm()) need.add(Manifest.permission.BLUETOOTH_CONNECT)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) need.add(Manifest.permission.POST_NOTIFICATIONS)
         if (need.isEmpty()) afterPermissions() else requestPermissions(need.toTypedArray(), 1)
     }
 
@@ -539,14 +569,41 @@ class MainActivity : Activity(), UiListener {
         if (a != null && !a.isEnabled) {
             startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2)
         }
+        Hub.startService(this)
         refreshCurrent()
     }
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
-        if (req == 10 && res == RESULT_OK) {
-            val u = data?.data
-            if (u != null && chatPeer.isNotEmpty()) Hub.sendFile(chatPeer, u)
+        if (res != RESULT_OK) {
+            if (req == 11 || req == 12) {
+                capFile?.delete()
+                capFile = null
+            }
+            return
+        }
+        when (req) {
+            10 -> {
+                val cd = data?.clipData
+                if (cd != null && cd.itemCount > 0) {
+                    for (k in 0 until cd.itemCount) Hub.sendFile(chatPeer, cd.getItemAt(k).uri)
+                } else {
+                    val u = data?.data
+                    if (u != null) Hub.sendFile(chatPeer, u)
+                }
+            }
+            11, 12 -> {
+                val f = capFile
+                capFile = null
+                if (f != null && f.exists() && f.length() > 0) {
+                    Hub.sendLocalFile(chatPeer, f, f.name, if (req == 12) 2 else 1)
+                }
+            }
+            13 -> {
+                val u = data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+                Hub.setSettingString("ringtone", u?.toString())
+                toast("Ringtone saved")
+            }
         }
     }
 
@@ -907,6 +964,39 @@ class MainActivity : Activity(), UiListener {
         col.addView(btn("Open Bluetooth settings", tealLight, tealDark) {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         }, lp(M, W).apply { topMargin = dp(8) })
+        val snd = LinearLayout(this)
+        snd.orientation = LinearLayout.VERTICAL
+        snd.background = rounded(Color.WHITE, 16)
+        snd.setPadding(dp(16), dp(12), dp(16), dp(12))
+        snd.addView(label("Notifications and sounds", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        snd.addView(switchRow("Message sound", "msgSound"))
+        snd.addView(switchRow("Message vibration", "msgVibrate"))
+        snd.addView(switchRow("Call ringtone", "ringSound"))
+        snd.addView(switchRow("Call vibration", "ringVibrate"))
+        snd.addView(btn("Choose call ringtone", tealLight, tealDark) { pickRingtone() }, lp(M, W).apply { topMargin = dp(6) })
+        col.addView(snd, lp(M, W).apply { topMargin = dp(14) })
+
+        val bgc = LinearLayout(this)
+        bgc.orientation = LinearLayout.VERTICAL
+        bgc.background = rounded(Color.WHITE, 16)
+        bgc.setPadding(dp(16), dp(12), dp(16), dp(12))
+        bgc.addView(label("Keep BT Chat running", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        bgc.addView(label("To get messages and calls when the app is closed, allow these:", 13f, gray).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val batOk = Build.VERSION.SDK_INT >= 23 && pm.isIgnoringBatteryOptimizations(packageName)
+        bgc.addView(btn("1. Notifications", tealLight, tealDark) { openNotifSettings() }, lp(M, W))
+        bgc.addView(
+            btn(if (batOk) "2. Battery: unrestricted \u2713" else "2. Battery: tap to allow", tealLight, tealDark) {
+                openBatterySettings()
+            }, lp(M, W).apply { topMargin = dp(6) }
+        )
+        bgc.addView(btn("3. Auto-start (Huawei, vivo, Oppo, Xiaomi)", tealLight, tealDark) { openAutoStart() }, lp(M, W).apply { topMargin = dp(6) })
+        bgc.addView(label("Also lock BT Chat in the Recent apps list so the phone does not close it.", 12f, gray).apply {
+            setPadding(0, dp(8), 0, 0)
+        })
+        col.addView(bgc, lp(M, W).apply { topMargin = dp(14) })
         sv.addView(col)
         return sv
     }
@@ -1078,16 +1168,51 @@ class MainActivity : Activity(), UiListener {
         }
         chatInput = input
         bar.addView(input, lp(0, W, 1f))
-        val send = label("\u27A4", 22f, Color.WHITE)
-        send.gravity = Gravity.CENTER
-        send.background = circle(teal)
-        send.setOnClickListener { sendMsg() }
-        bar.addView(send, lp(dp(46), dp(46)).apply { leftMargin = dp(8) })
+        val action = label("\uD83C\uDFA4", 22f, Color.WHITE)
+        action.gravity = Gravity.CENTER
+        action.background = circle(teal)
+        action.setOnClickListener {
+            if (input.text.toString().trim().isEmpty()) startRecording() else sendMsg()
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) {
+                action.text = if (s.toString().trim().isEmpty()) "\uD83C\uDFA4" else "\u27A4"
+            }
+
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+        })
+        bar.addView(action, lp(dp(46), dp(46)).apply { leftMargin = dp(8) })
+        barView = bar
         root.addView(bar, lp(M, W))
+
+        val rb = LinearLayout(this)
+        rb.setBackgroundColor(Color.WHITE)
+        rb.gravity = Gravity.CENTER_VERTICAL
+        rb.setPadding(dp(14), dp(8), dp(10), dp(8))
+        rb.visibility = View.GONE
+        rb.addView(label("\u25CF", 18f, red))
+        val rt = label("0:00", 18f, ink)
+        rt.setPadding(dp(10), 0, 0, 0)
+        recTimer = rt
+        rb.addView(rt, lp(0, W, 1f))
+        val rc = label("\u2716", 20f, gray)
+        rc.gravity = Gravity.CENTER
+        rc.background = circle(pageBg)
+        rc.setOnClickListener { finishRecording(false) }
+        rb.addView(rc, lp(dp(46), dp(46)))
+        val rs = label("\u27A4", 22f, Color.WHITE)
+        rs.gravity = Gravity.CENTER
+        rs.background = circle(teal)
+        rs.setOnClickListener { finishRecording(true) }
+        rb.addView(rs, lp(dp(46), dp(46)).apply { leftMargin = dp(8) })
+        recBar = rb
+        root.addView(rb, lp(M, W))
 
         setScreen(root)
         reloadChat()
         Hub.markRead(peer)
+        Notif.cancelMessage(peer)
     }
 
     private fun reloadChat() {
@@ -1153,7 +1278,25 @@ class MainActivity : Activity(), UiListener {
         bubble.orientation = LinearLayout.VERTICAL
         bubble.background = rounded(if (m.mine) teal else Color.WHITE, 16)
         bubble.setPadding(dp(12), dp(8), dp(12), dp(6))
-        if (m.isFile) {
+        if (isVoice(m)) {
+            val playing = playingId == m.id
+            val vl = LinearLayout(this)
+            vl.gravity = Gravity.CENTER_VERTICAL
+            vl.addView(label(if (playing) "\u23F8" else "\u25B6", 22f, fg))
+            val vt = label(
+                if (m.progress < 100) "Voice message  " + m.progress + "%"
+                else "Voice message  " + fmtDur(voiceSecs(m.fileName)), 15f, fg
+            )
+            vt.setPadding(dp(10), 0, dp(6), 0)
+            vl.addView(vt)
+            bubble.addView(vl)
+            if (m.progress < 100) {
+                val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                pb.max = 100
+                pb.progress = m.progress
+                bubble.addView(pb, lp(dp(180), W))
+            }
+        } else if (m.isFile) {
             val th = thumbFor(m)
             if (th != null) {
                 val iv = ImageView(this)
@@ -1207,18 +1350,17 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun showAttachMenu() {
+        val items = arrayOf("Take photo", "Record video", "Photo from gallery", "Video from gallery", "File")
         AlertDialog.Builder(this)
             .setTitle("Send")
-            .setItems(arrayOf("Photo", "Video", "File")) { _, which ->
-                val mime = when (which) {
-                    0 -> "image/*"
-                    1 -> "video/*"
-                    else -> "*/*"
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> capture(false)
+                    1 -> capture(true)
+                    2 -> pick("image/*")
+                    3 -> pick("video/*")
+                    else -> pick("*/*")
                 }
-                val i = Intent(Intent.ACTION_GET_CONTENT)
-                i.type = mime
-                i.addCategory(Intent.CATEGORY_OPENABLE)
-                startActivityForResult(Intent.createChooser(i, "Choose"), 10)
             }
             .show()
     }
@@ -1229,6 +1371,10 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun openMsg(m: Msg) {
+        if (isVoice(m)) {
+            if (m.progress >= 100) togglePlay(m)
+            return
+        }
         if (!m.isFile || m.progress < 100) return
         val u = msgUri(m) ?: return
         val i = Intent(Intent.ACTION_VIEW)
@@ -1261,17 +1407,23 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun msgMenu(m: Msg) {
-        val items = if (m.isFile) arrayOf("Share / Email", "Delete") else arrayOf("Copy", "Share / Email", "Delete")
+        val items = ArrayList<String>()
+        if (!m.isFile) items.add("Copy")
+        if (!m.isFile || m.progress >= 100) items.add("Share / Email")
+        if (m.isFile && m.progress >= 100) items.add("Save to phone")
+        if (m.isFile && m.mine && m.progress < 100) items.add("Cancel sending")
+        items.add("Delete")
         AlertDialog.Builder(this)
-            .setItems(items) { _, which ->
-                val act = items[which]
-                when (act) {
+            .setItems(items.toTypedArray()) { _, which ->
+                when (items[which]) {
                     "Copy" -> {
                         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("message", m.text))
                         toast("Copied")
                     }
                     "Share / Email" -> shareMsg(m)
+                    "Save to phone" -> saveToPhone(m)
+                    "Cancel sending" -> Hub.cancelSend(m)
                     else -> Hub.deleteMessage(m)
                 }
             }
@@ -1363,10 +1515,8 @@ class MainActivity : Activity(), UiListener {
                 frame.removeView(old)
                 callView = null
             }
-            stopRing()
             handler.removeCallbacks(ticker)
-            audio.mode = AudioManager.MODE_NORMAL
-            audio.isSpeakerphoneOn = false
+            allowOverLock(false)
             speakerOn = false
             muted = false
             lastCallState = 0
@@ -1374,6 +1524,8 @@ class MainActivity : Activity(), UiListener {
         }
         if (st == lastCallState && callView != null) return
         lastCallState = st
+        speakerOn = Hub.speakerOn
+        muted = Hub.isMuted()
         val old = callView
         if (old != null) frame.removeView(old)
 
@@ -1424,7 +1576,7 @@ class MainActivity : Activity(), UiListener {
             controls.addView(View(this), lp(dp(28), dp(1)))
             controls.addView(callAction("\uD83D\uDD0A", if (speakerOn) "Speaker on" else "Speaker", if (speakerOn) Color.WHITE else dim, if (speakerOn) ink else Color.WHITE) {
                 speakerOn = !speakerOn
-                audio.isSpeakerphoneOn = speakerOn
+                Hub.setSpeaker(speakerOn)
                 lastCallState = -1
                 renderCall()
             })
@@ -1436,21 +1588,315 @@ class MainActivity : Activity(), UiListener {
         frame.addView(v, FrameLayout.LayoutParams(M, M))
         callView = v
 
-        stopRing()
-        when (st) {
-            2 -> startRingtone()
-            1 -> startRingback()
-            3 -> {
-                audio.mode = AudioManager.MODE_IN_COMMUNICATION
-                audio.isSpeakerphoneOn = speakerOn
-                handler.removeCallbacks(ticker)
-                handler.post(ticker)
+        allowOverLock(true)
+        if (st == 3) {
+            handler.removeCallbacks(ticker)
+            handler.post(ticker)
+        }
+    }
+
+    // ================= notifications / intents =================
+
+    private fun handleIntent(i: Intent?) {
+        if (i == null) return
+        val peer = i.getStringExtra("peer")
+        if (peer != null && peer.isNotEmpty() && Hub.db.contact(peer) != null) {
+            showChat(peer)
+            i.removeExtra("peer")
+        }
+        if (i.getBooleanExtra("enableBt", false)) {
+            val a = Hub.bt
+            if (a != null && !a.isEnabled && hasBtPerm()) {
+                startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 2)
+            }
+            i.removeExtra("enableBt")
+        }
+        if (i.getStringExtra("accept") != null) {
+            Hub.acceptCall()
+            i.removeExtra("accept")
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun allowOverLock(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+        } else {
+            val f = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (on) window.addFlags(f) else window.clearFlags(f)
+        }
+    }
+
+    // ================= voice messages =================
+
+    private fun isVoice(m: Msg) = m.isFile && m.fileKind == 3 && m.fileName.startsWith("voice_")
+
+    private fun voiceSecs(name: String): Long =
+        name.removePrefix("voice_").substringBefore("s_").toLongOrNull() ?: 0L
+
+    private val recTick = object : Runnable {
+        override fun run() {
+            if (recorder == null) return
+            val s = (System.currentTimeMillis() - recStart) / 1000
+            recTimer?.text = fmtDur(s)
+            if (s >= 120) {
+                finishRecording(true)
+                return
+            }
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private fun startRecording() {
+        if (!Hub.isOnline(chatPeer)) {
+            toast("Voice messages can be sent only while this contact is connected.")
+            return
+        }
+        if (Hub.callState != 0) {
+            toast("Finish the call first.")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            toast("Please allow the microphone, then try again.")
+            askPermissions()
+            return
+        }
+        stopPlay()
+        try {
+            val dir = receivedDir(this)
+            dir.mkdirs()
+            val f = File(dir, "voice_rec_" + System.currentTimeMillis() + ".m4a")
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(24000)
+            r.setAudioSamplingRate(16000)
+            r.setAudioChannels(1)
+            r.setOutputFile(f.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r
+            recFile = f
+            recStart = System.currentTimeMillis()
+            recTimer?.text = "0:00"
+            barView?.visibility = View.GONE
+            recBar?.visibility = View.VISIBLE
+            handler.post(recTick)
+        } catch (e: Exception) {
+            toast("Could not start recording")
+            recorder = null
+        }
+    }
+
+    private fun finishRecording(send: Boolean) {
+        val r = recorder ?: return
+        recorder = null
+        handler.removeCallbacks(recTick)
+        val f = recFile
+        recFile = null
+        val secs = ((System.currentTimeMillis() - recStart) / 1000).coerceAtLeast(1)
+        var ok = true
+        try { r.stop() } catch (e: Exception) { ok = false }
+        try { r.release() } catch (_: Exception) { }
+        barView?.visibility = View.VISIBLE
+        recBar?.visibility = View.GONE
+        if (f == null) return
+        if (!send || !ok) {
+            f.delete()
+            if (send && !ok) toast("Recording was too short.")
+            return
+        }
+        val named = File(f.parentFile, "voice_" + secs + "s_" + System.currentTimeMillis() + ".m4a")
+        if (f.renameTo(named)) Hub.sendLocalFile(chatPeer, named, named.name, 3)
+        else Hub.sendLocalFile(chatPeer, f, f.name, 3)
+    }
+
+    private fun togglePlay(m: Msg) {
+        val p = m.path ?: return
+        if (playingId == m.id) {
+            stopPlay()
+            return
+        }
+        stopPlay()
+        try {
+            val mp = MediaPlayer()
+            mp.setDataSource(p)
+            mp.prepare()
+            mp.setOnCompletionListener { stopPlay() }
+            mp.start()
+            player = mp
+            playingId = m.id
+        } catch (e: Exception) {
+            toast("Cannot play this voice message")
+        }
+        chatAdapter?.notifyDataSetChanged()
+    }
+
+    private fun stopPlay() {
+        try { player?.stop() } catch (_: Exception) { }
+        try { player?.release() } catch (_: Exception) { }
+        player = null
+        playingId = 0L
+        chatAdapter?.notifyDataSetChanged()
+    }
+
+    // ================= camera / gallery / save =================
+
+    private fun capture(video: Boolean) {
+        val dir = receivedDir(this)
+        dir.mkdirs()
+        val f = File(dir, (if (video) "VID_" else "IMG_") + System.currentTimeMillis() + (if (video) ".mp4" else ".jpg"))
+        capFile = f
+        val u = Uri.parse("content://com.aoun.btchat.files/" + Uri.encode(f.name))
+        val i = Intent(if (video) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE)
+        i.putExtra(MediaStore.EXTRA_OUTPUT, u)
+        i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivityForResult(i, if (video) 12 else 11)
+        } catch (e: Exception) {
+            capFile = null
+            toast("No camera app found")
+        }
+    }
+
+    private fun pick(mime: String) {
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.type = mime
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        startActivityForResult(Intent.createChooser(i, "Choose"), 10)
+    }
+
+    private fun saveToPhone(m: Msg) {
+        val p = m.path ?: return
+        if (m.progress < 100) return
+        if (Build.VERSION.SDK_INT < 29) {
+            toast("On this Android version use Share to save the file.")
+            return
+        }
+        Thread {
+            try {
+                val cv = ContentValues()
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, m.fileName)
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(m.fileName))
+                val coll: Uri
+                when (m.fileKind) {
+                    1 -> {
+                        coll = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/BTChat")
+                    }
+                    2 -> {
+                        coll = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/BTChat")
+                    }
+                    3 -> {
+                        coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Music/BTChat")
+                    }
+                    else -> {
+                        coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                        cv.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/BTChat")
+                    }
+                }
+                val u = contentResolver.insert(coll, cv) ?: throw IOException("cannot create file")
+                val o = contentResolver.openOutputStream(u) ?: throw IOException("cannot write file")
+                o.use { out -> FileInputStream(p).use { i -> i.copyTo(out) } }
+                runOnUiThread { toast("Saved to your phone (BTChat folder)") }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Could not save: " + e.message) }
+            }
+        }.start()
+    }
+
+    // ================= settings helpers =================
+
+    private fun switchRow(title: String, key: String): View {
+        val r = LinearLayout(this)
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(0, dp(8), 0, dp(8))
+        r.addView(label(title, 15f, ink), lp(0, W, 1f))
+        val s = Switch(this)
+        s.isChecked = Hub.flag(key)
+        s.setOnCheckedChangeListener { _, c -> Hub.setFlag(key, c) }
+        r.addView(s)
+        return r
+    }
+
+    private fun pickRingtone() {
+        val i = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+        i.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_RINGTONE)
+        i.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+        val cur = Hub.settingString("ringtone")
+        if (cur != null) i.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(cur))
+        try {
+            startActivityForResult(i, 13)
+        } catch (e: Exception) {
+            toast("Cannot open the ringtone list")
+        }
+    }
+
+    private fun openAppInfo() {
+        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        i.data = Uri.parse("package:" + packageName)
+        try { startActivity(i) } catch (_: Exception) { }
+    }
+
+    private fun openNotifSettings() {
+        try {
+            val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            startActivity(i)
+        } catch (e: Exception) {
+            openAppInfo()
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openBatterySettings() {
+        try {
+            val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            i.data = Uri.parse("package:" + packageName)
+            startActivity(i)
+        } catch (e: Exception) {
+            openAppInfo()
+        }
+    }
+
+    private fun openAutoStart() {
+        val list = arrayOf(
+            arrayOf("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            arrayOf("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            arrayOf("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+            arrayOf("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            arrayOf("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            arrayOf("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            arrayOf("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+            arrayOf("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity")
+        )
+        for (p in list) {
+            try {
+                val i = Intent()
+                i.component = ComponentName(p[0], p[1])
+                startActivity(i)
+                return
+            } catch (_: Exception) {
             }
         }
+        toast("Open Battery / Auto-start for BT Chat and allow it.")
+        openAppInfo()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        if (recorder != null) finishRecording(false)
+        stopPlay()
         stopRing()
         handler.removeCallbacks(ticker)
         if (Hub.ui === this) Hub.ui = null

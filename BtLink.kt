@@ -2,6 +2,26 @@ package com.aoun.btchat
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.media.ToneGenerator
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.Vibrator
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -44,6 +64,7 @@ interface LinkEvents {
     fun onFileStart(id: Long, name: String, size: Long, kind: Int)
     fun onFileProgress(id: Long, percent: Int)
     fun onFileDone(id: Long, path: String)
+    fun onFileCancelled(id: Long)
     fun onCallState(st: Int)
     fun onNote(text: String)
     fun onClosed()
@@ -89,6 +110,7 @@ class BtLink(
         private set
     private var track: AudioTrack? = null
     private var rec: AudioRecord? = null
+    private val cancelled = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
     val alive: Boolean get() = !closed
 
@@ -144,6 +166,11 @@ class BtLink(
             var sent = 0L
             var last = -1
             while (!closed) {
+                if (cancelled.remove(id)) {
+                    send(9, ByteBuffer.allocate(8).putLong(id).array())
+                    input.close()
+                    return
+                }
                 val n = input.read(buf)
                 if (n < 0) break
                 val frame = ByteBuffer.allocate(8 + n).putLong(id).put(buf, 0, n).array()
@@ -262,6 +289,19 @@ class BtLink(
         sendAck(id, 1)
     }
 
+    fun cancelFile(id: Long) {
+        cancelled.add(id)
+    }
+
+    private fun cancelIncoming(d: ByteArray) {
+        if (d.size < 8) return
+        val id = ByteBuffer.wrap(d).getLong()
+        val inc = incoming.remove(id) ?: return
+        try { inc.out.close() } catch (_: IOException) { }
+        inc.file.delete()
+        ev.onFileCancelled(id)
+    }
+
     private fun readLoop() {
         try {
             while (true) {
@@ -286,6 +326,7 @@ class BtLink(
                     5 -> startIncoming(d)
                     6 -> chunk(d)
                     7 -> finishIncoming(d)
+                    9 -> cancelIncoming(d)
                     8 -> {
                         val s = String(d, Charsets.UTF_8)
                         val i = s.indexOf('\n')
@@ -593,6 +634,10 @@ class LinkHandler : LinkEvents {
         if (peerId.isNotEmpty()) Hub.onFileDone(this, id, path)
     }
 
+    override fun onFileCancelled(id: Long) {
+        if (peerId.isNotEmpty()) Hub.onFileCancelled(this, id)
+    }
+
     override fun onCallState(st: Int) {
         if (peerId.isNotEmpty()) Hub.onCallState(this, st)
     }
@@ -626,8 +671,66 @@ object Hub {
     @Volatile var callState = 0
     @Volatile var callConnectedAt = 0L
     @Volatile var callOutgoing = false
+    @Volatile private var callRejected = false
 
     fun newId(): Long = idGen.incrementAndGet()
+
+    // ---- settings ----
+    fun flag(key: String, def: Boolean = true): Boolean = prefs.getBoolean(key, def)
+
+    fun setFlag(key: String, v: Boolean) {
+        prefs.edit().putBoolean(key, v).apply()
+    }
+
+    fun settingString(key: String): String? = prefs.getString(key, null)
+
+    fun setSettingString(key: String, v: String?) {
+        if (v == null) prefs.edit().remove(key).apply() else prefs.edit().putString(key, v).apply()
+    }
+
+    // ---- call audio ----
+    @Volatile var speakerOn = false
+    private var wake: PowerManager.WakeLock? = null
+
+    private fun audioMgr(): AudioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    fun setSpeaker(on: Boolean) {
+        speakerOn = on
+        if (callState == 3) {
+            try { audioMgr().isSpeakerphoneOn = on } catch (_: Exception) { }
+        }
+    }
+
+    private fun applyAudio(on: Boolean) {
+        try {
+            val a = audioMgr()
+            if (on) {
+                a.mode = AudioManager.MODE_IN_COMMUNICATION
+                a.isSpeakerphoneOn = speakerOn
+            } else {
+                a.mode = AudioManager.MODE_NORMAL
+                a.isSpeakerphoneOn = false
+                speakerOn = false
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun isMuted(): Boolean {
+        val p = callPeer ?: return false
+        return links[p]?.muted ?: false
+    }
+
+    fun startService(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            val i = Intent(ctx, HubService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+        } catch (_: Exception) {
+        }
+    }
 
     fun init(ctx: Context) {
         if (inited) return
@@ -643,6 +746,7 @@ object Hub {
         myId = id
         myName = prefs.getString("name", null) ?: (Build.MODEL ?: "My phone")
         bt = (app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        Notif.init()
     }
 
     private fun helloBytes(): ByteArray = (myId + "\n" + myName).toByteArray(Charsets.UTF_8)
@@ -806,6 +910,7 @@ object Hub {
         }
         ui?.onContactsChanged()
         ui?.onMessagesChanged(id)
+        HubService.refresh()
     }
 
     fun onClosed(h: LinkHandler) {
@@ -824,6 +929,7 @@ object Hub {
             if (callPeer == id) finishCall()
             ui?.onContactsChanged()
             ui?.onCallStateChanged()
+            HubService.refresh()
         }
     }
 
@@ -835,6 +941,7 @@ object Hub {
         m.unread = true
         db.saveMsg(m)
         if (ui?.isViewing(h.peerId) == true) markRead(h.peerId)
+        else Notif.message(h.peerId, db.contact(h.peerId)?.name ?: "New message", text)
         ui?.onMessagesChanged(h.peerId)
     }
 
@@ -863,7 +970,24 @@ object Hub {
 
     fun onFileDone(h: LinkHandler, id: Long, path: String) {
         db.finishFile(id, 0, path)
-        if (ui?.isViewing(h.peerId) == true) markRead(h.peerId)
+        if (ui?.isViewing(h.peerId) == true) {
+            markRead(h.peerId)
+        } else {
+            val fname = File(path).name
+            val mime = mimeOf(fname)
+            val preview = when {
+                fname.startsWith("voice_") -> "\uD83C\uDFA4 Voice message"
+                mime.startsWith("image/") -> "\uD83D\uDDBC Photo"
+                mime.startsWith("video/") -> "\uD83C\uDFAC Video"
+                else -> "\uD83D\uDCCE " + fname
+            }
+            Notif.message(h.peerId, db.contact(h.peerId)?.name ?: "New file", preview)
+        }
+        ui?.onMessagesChanged(h.peerId)
+    }
+
+    fun onFileCancelled(h: LinkHandler, id: Long) {
+        db.deleteMsg(id, 0)
         ui?.onMessagesChanged(h.peerId)
     }
 
@@ -949,26 +1073,51 @@ object Hub {
                 val dest = File(dir, "sent_" + id + "_" + safe)
                 val ins = cr.openInputStream(uri) ?: throw IOException("cannot open file")
                 ins.use { i -> FileOutputStream(dest).use { o -> i.copyTo(o) } }
-                val size = dest.length()
-                val m = Msg(id, true, "")
-                m.peerId = peer
-                m.isFile = true
-                m.fileName = name
-                m.fileSize = size
-                m.fileKind = kind
-                m.progress = 0
-                m.path = dest.absolutePath
-                m.status = 1
-                db.saveMsg(m)
-                ui?.onMessagesChanged(peer)
-                l.sendFile(id, name, size, kind, FileInputStream(dest)) { pct ->
-                    db.setProgress(id, 1, pct)
-                    ui?.onMessagesChanged(peer)
-                }
+                sendPrepared(l, peer, id, dest, name, kind)
             } catch (e: Exception) {
                 ui?.onNote("Could not send: ${e.message}")
             }
         }.start()
+    }
+
+    /** For files the app made itself (camera, voice messages). */
+    fun sendLocalFile(peer: String, file: File, name: String, kind: Int) {
+        val l = links[peer]
+        if (l == null || !l.alive) {
+            ui?.onNote("Contact is offline. Files can only be sent while connected.")
+            return
+        }
+        Thread {
+            try {
+                sendPrepared(l, peer, newId(), file, name, kind)
+            } catch (e: Exception) {
+                ui?.onNote("Could not send: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun sendPrepared(l: BtLink, peer: String, id: Long, file: File, name: String, kind: Int) {
+        val size = file.length()
+        val m = Msg(id, true, "")
+        m.peerId = peer
+        m.isFile = true
+        m.fileName = name
+        m.fileSize = size
+        m.fileKind = kind
+        m.progress = 0
+        m.path = file.absolutePath
+        m.status = 1
+        db.saveMsg(m)
+        ui?.onMessagesChanged(peer)
+        l.sendFile(id, name, size, kind, FileInputStream(file)) { pct ->
+            db.setProgress(id, 1, pct)
+            ui?.onMessagesChanged(peer)
+        }
+    }
+
+    fun cancelSend(m: Msg) {
+        links[m.peerId]?.cancelFile(m.id)
+        deleteMessage(m)
     }
 
     // ---- calls ----
@@ -987,6 +1136,7 @@ object Hub {
 
     fun hangup() {
         val p = callPeer ?: return
+        if (callState == 2) callRejected = true
         links[p]?.endCall()
     }
 
@@ -999,12 +1149,14 @@ object Hub {
 
     fun onCallState(h: LinkHandler, st: Int) {
         var reject = false
+        var active = false
         synchronized(lock) {
             if (st == 1) {
                 callPeer = h.peerId
                 callState = 1
                 callOutgoing = true
                 callConnectedAt = 0L
+                callRejected = false
             } else if (st == 2) {
                 val cp = callPeer
                 if (cp != null && cp != h.peerId) {
@@ -1014,18 +1166,53 @@ object Hub {
                     callState = 2
                     callOutgoing = false
                     callConnectedAt = 0L
+                    callRejected = false
                 }
             } else if (st == 3) {
                 callState = 3
                 callConnectedAt = System.currentTimeMillis()
             } else {
-                if (callPeer == h.peerId) finishCall()
+                if (callPeer == h.peerId) {
+                    active = true
+                    finishCall()
+                }
             }
             Unit
         }
         if (reject) {
             h.link.endCall()
             return
+        }
+        val name = db.contact(h.peerId)?.name ?: "Unknown"
+        when (st) {
+            1 -> Ringer.startRingback()
+            2 -> {
+                Ringer.startRinging()
+                if (ui == null) Notif.incomingCall(h.peerId, name)
+            }
+            3 -> {
+                Ringer.stop()
+                applyAudio(true)
+                try {
+                    val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    val w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "btchat:call")
+                    w.acquire(4 * 60 * 60 * 1000L)
+                    wake = w
+                } catch (_: Exception) {
+                }
+                HubService.instance?.callMode(true)
+                Notif.ongoingCall(name)
+            }
+            else -> {
+                if (active) {
+                    Ringer.stop()
+                    Notif.cancelCall()
+                    applyAudio(false)
+                    try { wake?.release() } catch (_: Exception) { }
+                    wake = null
+                    HubService.instance?.callMode(false)
+                }
+            }
         }
         ui?.onCallStateChanged()
     }
@@ -1037,11 +1224,395 @@ object Hub {
         if (callConnectedAt > 0) {
             db.addCall(p, name, if (callOutgoing) 1 else 0, now, (now - callConnectedAt) / 1000)
         } else {
-            db.addCall(p, name, if (callOutgoing) 1 else 2, now, 0)
+            val dir = if (callOutgoing) 1 else 2
+            db.addCall(p, name, dir, now, 0)
+            if (dir == 2 && !callRejected) Notif.missedCall(name)
         }
         callPeer = null
         callState = 0
         callConnectedAt = 0L
+        callRejected = false
         ui?.onCallsChanged()
+    }
+}
+
+// ======================= notifications, ringing, background service =======================
+
+object Notif {
+    private const val CH_SERVICE = "service"
+    private const val CH_CALL = "calls"
+    private const val CH_MISSED = "missed"
+    private const val CH_ALERT = "alerts"
+    private const val ID_CALL = 2
+    private const val ID_BT = 3
+    private const val ID_MISSED = 4
+
+    private fun nm(): NotificationManager =
+        Hub.app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    private fun msgChannel(s: Boolean, v: Boolean) =
+        "msg_" + (if (s) "s" else "n") + (if (v) "v" else "n")
+
+    fun init() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val m = nm()
+        m.createNotificationChannel(NotificationChannel(CH_SERVICE, "Running in background", NotificationManager.IMPORTANCE_LOW))
+        val call = NotificationChannel(CH_CALL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
+        call.setSound(null, null)
+        call.enableVibration(false)
+        m.createNotificationChannel(call)
+        m.createNotificationChannel(NotificationChannel(CH_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT))
+        m.createNotificationChannel(NotificationChannel(CH_ALERT, "Alerts", NotificationManager.IMPORTANCE_DEFAULT))
+        for (s in booleanArrayOf(true, false)) {
+            for (v in booleanArrayOf(true, false)) {
+                val nameTxt = "Messages " + (if (s) "with sound" else "silent") + (if (v) ", vibrate" else "")
+                val imp = if (s || v) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_LOW
+                val ch = NotificationChannel(msgChannel(s, v), nameTxt, imp)
+                if (!s) ch.setSound(null, null)
+                ch.enableVibration(v)
+                m.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    private fun builder(ch: String): Notification.Builder =
+        if (Build.VERSION.SDK_INT >= 26) Notification.Builder(Hub.app, ch) else Notification.Builder(Hub.app)
+
+    private fun openApp(req: Int, key: String, value: Any): PendingIntent {
+        val i = Intent(Hub.app, MainActivity::class.java)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (value is Boolean) i.putExtra(key, value) else i.putExtra(key, value.toString())
+        return PendingIntent.getActivity(Hub.app, req, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun receiverIntent(req: Int, cls: Class<*>, action: String): PendingIntent {
+        val i = Intent(Hub.app, cls)
+        i.action = action
+        return PendingIntent.getBroadcast(Hub.app, req, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun icon(): Icon = Icon.createWithResource(Hub.app, R.drawable.ic_notif)
+
+    fun serviceNotification(text: String): Notification {
+        val b = builder(CH_SERVICE)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle("BT Chat")
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(openApp(1, "home", true))
+        if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_MIN)
+        return b.build()
+    }
+
+    private fun msgId(peer: String) = 1000 + (peer.hashCode() and 0xFFFF)
+
+    fun message(peer: String, name: String, preview: String) {
+        try {
+            val count = Hub.db.unreadCount(peer)
+            val sound = Hub.flag("msgSound")
+            val vib = Hub.flag("msgVibrate")
+            val title = if (count > 1) name + " (" + count + ")" else name
+            val b = builder(msgChannel(sound, vib))
+                .setSmallIcon(R.drawable.ic_notif)
+                .setContentTitle(title)
+                .setContentText(preview)
+                .setStyle(Notification.BigTextStyle().bigText(preview))
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setContentIntent(openApp(msgId(peer), "peer", peer))
+            if (Build.VERSION.SDK_INT < 26) {
+                b.setPriority(Notification.PRIORITY_HIGH)
+                var d = 0
+                if (sound) d = d or Notification.DEFAULT_SOUND
+                if (vib) d = d or Notification.DEFAULT_VIBRATE
+                b.setDefaults(d)
+            }
+            val ri = RemoteInput.Builder("reply").setLabel("Reply").build()
+            val ri2 = Intent(Hub.app, ReplyReceiver::class.java)
+            ri2.putExtra("peer", peer)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val rpi = PendingIntent.getBroadcast(Hub.app, msgId(peer), ri2, flags)
+            b.addAction(Notification.Action.Builder(icon(), "Reply", rpi).addRemoteInput(ri).build())
+            nm().notify(msgId(peer), b.build())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cancelMessage(peer: String) {
+        try { nm().cancel(msgId(peer)) } catch (_: Exception) { }
+    }
+
+    fun incomingCall(peer: String, name: String) {
+        try {
+            val full = openApp(2001, "call", peer)
+            val acc = openApp(2002, "accept", peer)
+            val dec = receiverIntent(2003, CallActionReceiver::class.java, "decline")
+            val b = builder(CH_CALL)
+                .setSmallIcon(R.drawable.ic_notif)
+                .setContentTitle(name)
+                .setContentText("Incoming call")
+                .setCategory(Notification.CATEGORY_CALL)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setContentIntent(full)
+                .setFullScreenIntent(full, true)
+                .addAction(Notification.Action.Builder(icon(), "Decline", dec).build())
+                .addAction(Notification.Action.Builder(icon(), "Accept", acc).build())
+            if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_MAX)
+            nm().notify(ID_CALL, b.build())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun ongoingCall(name: String) {
+        try {
+            val hang = receiverIntent(2004, CallActionReceiver::class.java, "hangup")
+            val b = builder(CH_SERVICE)
+                .setSmallIcon(R.drawable.ic_notif)
+                .setContentTitle(name)
+                .setContentText("Call in progress")
+                .setCategory(Notification.CATEGORY_CALL)
+                .setOngoing(true)
+                .setUsesChronometer(true)
+                .setWhen(System.currentTimeMillis())
+                .setContentIntent(openApp(2005, "call", "1"))
+                .addAction(Notification.Action.Builder(icon(), "Hang up", hang).build())
+            nm().notify(ID_CALL, b.build())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cancelCall() {
+        try { nm().cancel(ID_CALL) } catch (_: Exception) { }
+    }
+
+    fun missedCall(name: String) {
+        try {
+            val b = builder(CH_MISSED)
+                .setSmallIcon(R.drawable.ic_notif)
+                .setContentTitle("Missed call")
+                .setContentText(name)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_MISSED_CALL)
+                .setContentIntent(openApp(2006, "home", true))
+            nm().notify(ID_MISSED, b.build())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun btOff() {
+        try {
+            val b = builder(CH_ALERT)
+                .setSmallIcon(R.drawable.ic_notif)
+                .setContentTitle("Bluetooth is off")
+                .setContentText("You are disconnected from nearby phones. Tap to turn it on.")
+                .setAutoCancel(true)
+                .setContentIntent(openApp(3001, "enableBt", true))
+            nm().notify(ID_BT, b.build())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cancelBtOff() {
+        try { nm().cancel(ID_BT) } catch (_: Exception) { }
+    }
+}
+
+object Ringer {
+    private var ringtone: Ringtone? = null
+    private var vib: Vibrator? = null
+    private var tone: ToneGenerator? = null
+
+    @Synchronized
+    fun startRinging() {
+        stop()
+        if (Hub.flag("ringSound")) {
+            try {
+                val s = Hub.settingString("ringtone")
+                val uri = if (s != null) android.net.Uri.parse(s) else RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                val r = RingtoneManager.getRingtone(Hub.app, uri)
+                if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
+                r.play()
+                ringtone = r
+            } catch (_: Exception) {
+            }
+        }
+        if (Hub.flag("ringVibrate")) {
+            try {
+                val v = Hub.app.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                v.vibrate(longArrayOf(0, 800, 700), 0)
+                vib = v
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Synchronized
+    fun startRingback() {
+        stop()
+        try {
+            val t = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
+            t.startTone(ToneGenerator.TONE_SUP_RINGTONE)
+            tone = t
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        try { ringtone?.stop() } catch (_: Exception) { }
+        ringtone = null
+        try { vib?.cancel() } catch (_: Exception) { }
+        vib = null
+        try {
+            tone?.stopTone()
+            tone?.release()
+        } catch (_: Exception) {
+        }
+        tone = null
+    }
+}
+
+@SuppressLint("MissingPermission")
+class HubService : Service() {
+    companion object {
+        @Volatile var instance: HubService? = null
+        fun refresh() {
+            instance?.updateNotification()
+        }
+    }
+
+    private var btReceiver: BroadcastReceiver? = null
+    private var wake: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun statusText(): String {
+        val a = Hub.bt
+        if (a == null || !a.isEnabled) return "Bluetooth is off. Tap to open."
+        val n = Hub.onlineCount()
+        return if (n > 0) n.toString() + " connected" else "Looking for nearby phones"
+    }
+
+    fun enter(call: Boolean) {
+        val n = Notif.serviceNotification(statusText())
+        try {
+            if (Build.VERSION.SDK_INT >= 30 && call) {
+                startForeground(
+                    1, n,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(1, n)
+            }
+        } catch (e: Exception) {
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                } else {
+                    startForeground(1, n)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun updateNotification() {
+        try {
+            val m = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            m.notify(1, Notif.serviceNotification(statusText()))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun callMode(on: Boolean) {
+        enter(on)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        Hub.init(this)
+        instance = this
+        enter(false)
+        Hub.start()
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
+                if (st == BluetoothAdapter.STATE_OFF) Notif.btOff()
+                else if (st == BluetoothAdapter.STATE_ON) Notif.cancelBtOff()
+                updateNotification()
+            }
+        }
+        registerReceiver(r, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        btReceiver = r
+        val a = Hub.bt
+        if (a != null && !a.isEnabled) Notif.btOff()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onDestroy() {
+        super.onDestroy()
+        instance = null
+        try {
+            val r = btReceiver
+            if (r != null) unregisterReceiver(r)
+        } catch (_: Exception) {
+        }
+        try { wake?.release() } catch (_: Exception) { }
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        val a = i.action
+        if (a == Intent.ACTION_BOOT_COMPLETED || a == "android.intent.action.QUICKBOOT_POWERON") {
+            Hub.init(c)
+            Hub.startService(c)
+        }
+    }
+}
+
+class ReplyReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        Hub.init(c)
+        val peer = i.getStringExtra("peer") ?: return
+        val txt = RemoteInput.getResultsFromIntent(i)?.getCharSequence("reply")?.toString()?.trim() ?: ""
+        if (txt.isNotEmpty()) Hub.sendText(peer, txt)
+        Hub.markRead(peer)
+        Notif.cancelMessage(peer)
+    }
+}
+
+class CallActionReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        Hub.init(c)
+        Hub.hangup()
+    }
+}
+
+class BtTileService : TileService() {
+    override fun onStartListening() {
+        val t = qsTile ?: return
+        val on = BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
+        t.state = if (on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        t.label = "BT Chat"
+        t.updateTile()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onClick() {
+        val i = Intent(this, MainActivity::class.java)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        i.putExtra("enableBt", true)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startActivityAndCollapse(
+                PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            )
+        } else {
+            startActivityAndCollapse(i)
+        }
     }
 }
