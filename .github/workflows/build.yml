@@ -13,6 +13,11 @@ jobs:
           mv AndroidManifest.xml app/src/main/
           mv MainActivity.kt BtLink.kt app/src/main/java/com/aoun/btchat/
           mv app-build.gradle.kts app/build.gradle.kts
+      - name: Keep the same signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
