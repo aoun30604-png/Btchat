@@ -714,6 +714,14 @@ class MainActivity : Activity(), UiListener {
     }
 
     override fun onTyping(peerId: String) {
+        runOnUiThread {
+            if (screen == 1 && chatPeer == peerId) {
+                typingUntil = System.currentTimeMillis() + 4000
+                updateChatStatus()
+                handler.removeCallbacks(typingReset)
+                handler.postDelayed(typingReset, 4200)
+            }
+        }
     }
 
     override fun onStatusChanged() {
@@ -887,7 +895,8 @@ class MainActivity : Activity(), UiListener {
             unreads[c.peerId] = Hub.db.unreadCount(c.peerId)
         }
         l.sortByDescending {
-            (if (Hub.isOnline(it.peerId)) (1L shl 60) else 0L) + (lastMsgs[it.peerId]?.ts ?: it.lastSeen)
+            (if (it.pinned) (1L shl 61) else 0L) + (if (Hub.isOnline(it.peerId)) (1L shl 60) else 0L) +
+                (lastMsgs[it.peerId]?.ts ?: it.lastSeen)
         }
         contactList = l
         chatsAdapter?.notifyDataSetChanged()
@@ -908,7 +917,10 @@ class MainActivity : Activity(), UiListener {
         val mid = LinearLayout(this)
         mid.orientation = LinearLayout.VERTICAL
         mid.setPadding(dp(12), 0, dp(8), 0)
-        val nm = label(c.name, 16f, ink)
+        val nm = label(
+            (if (c.pinned) "\uD83D\uDCCC " else "") + c.name + (if (c.muted) " \uD83D\uDD07" else "") +
+                (if (c.blocked) " (" + tr("blocked") + ")" else ""), 16f, ink
+        )
         nm.setTypeface(null, Typeface.BOLD)
         nm.maxLines = 1
         nm.ellipsize = TextUtils.TruncateAt.END
@@ -942,13 +954,37 @@ class MainActivity : Activity(), UiListener {
         return wrap
     }
 
-    private fun contactMenu(c: Contact) {
-        dlg()
-            .setTitle(c.name)
-            .setItems(arrayOf(tr("Clear chat"), tr("Delete contact and chat"))) { _, which ->
-                if (which == 0) Hub.clearChat(c.peerId) else Hub.deleteContact(c.peerId)
+    private fun contactMenu(c: Contact, inChat: Boolean = false) {
+        val keys = ArrayList<String>()
+        if (inChat) keys.add("Search")
+        keys.add(if (c.muted) "Unmute chat" else "Mute chat")
+        keys.add(if (c.pinned) "Unpin chat" else "Pin chat")
+        keys.add(if (c.blocked) "Unblock" else "Block")
+        keys.add("Clear chat")
+        keys.add("Delete contact and chat")
+        val labels = keys.map { tr(it) }.toTypedArray()
+        dlg().setTitle(c.name).setItems(labels) { _, which ->
+            when (keys[which]) {
+                "Search" -> toggleSearch()
+                "Mute chat" -> Hub.setContactFlag(c.peerId, "muted", true)
+                "Unmute chat" -> Hub.setContactFlag(c.peerId, "muted", false)
+                "Pin chat" -> Hub.setContactFlag(c.peerId, "pinned", true)
+                "Unpin chat" -> Hub.setContactFlag(c.peerId, "pinned", false)
+                "Block" -> {
+                    Hub.setContactFlag(c.peerId, "blocked", true)
+                    toast("Blocked. This contact can no longer connect to you.")
+                }
+                "Unblock" -> {
+                    Hub.setContactFlag(c.peerId, "blocked", false)
+                    toast("Unblocked")
+                }
+                "Clear chat" -> Hub.clearChat(c.peerId)
+                else -> {
+                    Hub.deleteContact(c.peerId)
+                    if (inChat) showHome()
+                }
             }
-            .show()
+        }.show()
     }
 
     // ----- calls tab -----
@@ -1208,9 +1244,20 @@ class MainActivity : Activity(), UiListener {
 
     // ================= chat =================
 
+    private var replyTo: Msg? = null
+    private var replyBar: LinearLayout? = null
+    private var replyPreview: TextView? = null
+    private var searchBar: LinearLayout? = null
+    private var chatFilter = ""
+    private var typingUntil = 0L
+    private val typingReset = Runnable { updateChatStatus() }
+
     private fun showChat(peer: String) {
         screen = 1
         chatPeer = peer
+        replyTo = null
+        chatFilter = ""
+        typingUntil = 0L
         val c = Hub.db.contact(peer)
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -1227,7 +1274,7 @@ class MainActivity : Activity(), UiListener {
         header.addView(avatar(c?.name ?: "?", peer, 40, false))
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(10), 0, 0, 0)
+        col.setPadding(dp(10), 0, dp(10), 0)
         col.addView(label(c?.name ?: "Unknown", 17f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) })
         val st = label("", 12f, tealLight)
         chatStatus = st
@@ -1241,17 +1288,41 @@ class MainActivity : Activity(), UiListener {
         val menuB = label("\u22EE", 24f, Color.WHITE)
         menuB.gravity = Gravity.CENTER
         menuB.setOnClickListener {
-            dlg()
-                .setItems(arrayOf(tr("Clear chat"), tr("Delete contact and chat"))) { _, which ->
-                    if (which == 0) Hub.clearChat(peer) else {
-                        Hub.deleteContact(peer)
-                        showHome()
-                    }
-                }
-                .show()
+            val cc = Hub.db.contact(peer)
+            if (cc != null) contactMenu(cc, true)
         }
         header.addView(menuB, lp(dp(36), dp(42)))
         root.addView(header, lp(M, W))
+
+        // search bar (hidden until chosen from the menu)
+        val sb = LinearLayout(this)
+        sb.setBackgroundColor(surface)
+        sb.gravity = Gravity.CENTER_VERTICAL
+        sb.setPadding(dp(10), dp(6), dp(10), dp(6))
+        sb.visibility = View.GONE
+        val se = EditText(this)
+        se.hint = tr("Search in chat")
+        se.isSingleLine = true
+        se.setTextColor(ink)
+        se.setHintTextColor(gray)
+        se.background = rounded(pageBg, 18)
+        se.setPadding(dp(14), dp(8), dp(14), dp(8))
+        se.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) {
+                chatFilter = s.toString()
+                reloadChat()
+            }
+
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+        })
+        sb.addView(se, lp(0, W, 1f))
+        val sx = label("\u2716", 18f, gray)
+        sx.setPadding(dp(12), 0, dp(4), 0)
+        sx.setOnClickListener { toggleSearch() }
+        sb.addView(sx)
+        searchBar = sb
+        root.addView(sb, lp(M, W))
 
         chatAdapter = object : BaseAdapter() {
             override fun getCount() = chatMsgs.size
@@ -1277,6 +1348,26 @@ class MainActivity : Activity(), UiListener {
         off.setPadding(dp(10), dp(6), dp(10), dp(6))
         offlineBar = off
         root.addView(off, lp(M, W))
+
+        // reply preview bar
+        val rbar = LinearLayout(this)
+        rbar.setBackgroundColor(surface)
+        rbar.gravity = Gravity.CENTER_VERTICAL
+        rbar.setPadding(dp(12), dp(6), dp(8), dp(6))
+        rbar.visibility = View.GONE
+        val rp = label("", 13f, ink)
+        rp.maxLines = 2
+        rp.ellipsize = TextUtils.TruncateAt.END
+        rp.background = rounded(pageBg, 8)
+        rp.setPadding(dp(10), dp(6), dp(10), dp(6))
+        replyPreview = rp
+        rbar.addView(rp, lp(0, W, 1f))
+        val rx = label("\u2716", 18f, gray)
+        rx.setPadding(dp(12), dp(4), dp(8), dp(4))
+        rx.setOnClickListener { setReply(null) }
+        rbar.addView(rx)
+        replyBar = rbar
+        root.addView(rbar, lp(M, W))
 
         val bar = LinearLayout(this)
         bar.setBackgroundColor(surface)
@@ -1313,7 +1404,9 @@ class MainActivity : Activity(), UiListener {
         }
         input.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
-                action.text = if (s.toString().trim().isEmpty()) "\uD83C\uDFA4" else "\u27A4"
+                val txt = s.toString().trim()
+                action.text = if (txt.isEmpty()) "\uD83C\uDFA4" else "\u27A4"
+                if (txt.isNotEmpty()) Hub.sendTyping(chatPeer)
             }
 
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
@@ -1352,16 +1445,76 @@ class MainActivity : Activity(), UiListener {
         Notif.cancelMessage(peer)
     }
 
-    private fun reloadChat() {
+    private fun toggleSearch() {
+        val sb = searchBar ?: return
+        if (sb.visibility == View.VISIBLE) {
+            sb.visibility = View.GONE
+            (sb.getChildAt(0) as? EditText)?.setText("")
+            chatFilter = ""
+            reloadChat()
+        } else {
+            sb.visibility = View.VISIBLE
+            sb.getChildAt(0).requestFocus()
+        }
+    }
+
+    private fun setReply(m: Msg?) {
+        replyTo = m
+        val bar = replyBar ?: return
+        if (m == null) {
+            bar.visibility = View.GONE
+            return
+        }
+        replyPreview?.text = tr("Replying to") + ": " + Hub.snippet(m)
+        bar.visibility = View.VISIBLE
+        chatInput?.requestFocus()
+    }
+
+    private fun forwardMsg(m: Msg) {
+        val cs = ArrayList<Contact>()
+        for (c in Hub.db.contacts()) {
+            if (c.peerId != m.peerId && !c.blocked) cs.add(c)
+        }
+        if (cs.isEmpty()) {
+            toast("No other contacts to forward to.")
+            return
+        }
+        val names = cs.map { it.name }.toTypedArray()
+        dlg().setTitle(tr("Forward to")).setItems(names) { _, which ->
+            Hub.forward(m, cs[which].peerId)
+            toast("Sent")
+        }.show()
+    }
+
+    private fun updateChatStatus() {
         if (screen != 1) return
-        chatMsgs.clear()
-        chatMsgs.addAll(Hub.db.msgs(chatPeer))
-        chatAdapter?.notifyDataSetChanged()
         val c = Hub.db.contact(chatPeer)
         val on = Hub.isOnline(chatPeer)
         val seen = c?.lastSeen ?: 0L
-        chatStatus?.text = if (on) tr("online") else if (seen > 0) tr("last seen") + " " + fmtDay(seen) else tr("offline")
+        chatStatus?.text = when {
+            c != null && c.blocked -> tr("blocked")
+            on && System.currentTimeMillis() < typingUntil -> tr("typing...")
+            on -> tr("online")
+            seen > 0 -> tr("last seen") + " " + fmtDay(seen)
+            else -> tr("offline")
+        }
         offlineBar?.visibility = if (on) View.GONE else View.VISIBLE
+    }
+
+    private fun reloadChat() {
+        if (screen != 1) return
+        chatMsgs.clear()
+        val all = Hub.db.msgs(chatPeer)
+        val f = chatFilter.trim().lowercase()
+        if (f.isEmpty()) {
+            chatMsgs.addAll(all)
+        } else {
+            for (x in all) {
+                if (x.text.lowercase().contains(f) || x.fileName.lowercase().contains(f)) chatMsgs.add(x)
+            }
+        }
+        chatAdapter?.notifyDataSetChanged()
+        updateChatStatus()
         if (resumed) Hub.markRead(chatPeer)
     }
 
@@ -1369,7 +1522,8 @@ class MainActivity : Activity(), UiListener {
         val inp = chatInput ?: return
         val t = inp.text.toString().trim()
         if (t.isEmpty()) return
-        Hub.sendText(chatPeer, t)
+        Hub.sendText(chatPeer, t, replyTo)
+        setReply(null)
         inp.text.clear()
     }
 
@@ -1415,6 +1569,14 @@ class MainActivity : Activity(), UiListener {
         bubble.orientation = LinearLayout.VERTICAL
         bubble.background = rounded(if (m.mine) teal else surface, 16)
         bubble.setPadding(dp(12), dp(8), dp(12), dp(6))
+        if (m.replyId != 0L && m.replyText.isNotEmpty()) {
+            val q = label(m.replyText, 12f, if (m.mine) tealLight else gray)
+            q.maxLines = 2
+            q.ellipsize = TextUtils.TruncateAt.END
+            q.setPadding(dp(8), dp(4), dp(8), dp(4))
+            q.background = rounded(if (m.mine) tealDark else pageBg, 8)
+            bubble.addView(q, lp(W, W).apply { bottomMargin = dp(4) })
+        }
         if (isVoice(m)) {
             val playing = playingId == m.id
             val vl = LinearLayout(this)
@@ -1545,10 +1707,12 @@ class MainActivity : Activity(), UiListener {
 
     private fun msgMenu(m: Msg) {
         val keys = ArrayList<String>()
+        keys.add("Reply")
         if (!m.isFile) keys.add("Copy")
         if (!m.isFile || m.progress >= 100) keys.add("Share / Email")
         if (m.isFile && m.progress >= 100) keys.add("Save to phone")
         if (m.isFile && m.mine && m.progress < 100) keys.add("Cancel sending")
+        if (!m.isFile || m.progress >= 100) keys.add("Forward")
         keys.add("Delete")
         val labels = keys.map { tr(it) }.toTypedArray()
         dlg()
@@ -1559,6 +1723,8 @@ class MainActivity : Activity(), UiListener {
                         cm.setPrimaryClip(ClipData.newPlainText("message", m.text))
                         toast("Copied")
                     }
+                    "Reply" -> setReply(m)
+                    "Forward" -> forwardMsg(m)
                     "Share / Email" -> shareMsg(m)
                     "Save to phone" -> saveToPhone(m)
                     "Cancel sending" -> Hub.cancelSend(m)
@@ -2177,6 +2343,22 @@ object I18n {
         "Bluetooth is off. Tap to open." to "بلوٹوتھ بند ہے۔ کھولنے کے لیے ٹیپ کریں۔",
         "Looking for nearby phones" to "قریبی فون ڈھونڈ رہا ہے",
         "New message" to "نیا میسیج",
-        "New file" to "نئی فائل"
+        "New file" to "نئی فائل",
+        "Forward" to "آگے بھیجیں",
+        "Forward to" to "کس کو بھیجیں",
+        "Sent" to "بھیج دیا",
+        "No other contacts to forward to." to "آگے بھیجنے کے لیے کوئی اور رابطہ نہیں۔",
+        "Search" to "تلاش کریں",
+        "Search in chat" to "چیٹ میں تلاش کریں",
+        "Replying to" to "جواب دے رہے ہیں",
+        "Mute chat" to "چیٹ کی آواز بند کریں",
+        "Unmute chat" to "چیٹ کی آواز کھولیں",
+        "Pin chat" to "چیٹ اوپر لگائیں",
+        "Unpin chat" to "چیٹ اوپر سے ہٹائیں",
+        "Block" to "بلاک کریں",
+        "Unblock" to "بلاک ہٹائیں",
+        "blocked" to "بلاک ہے",
+        "Blocked. This contact can no longer connect to you." to "بلاک کر دیا۔ یہ رابطہ اب آپ سے نہیں جڑ سکے گا۔",
+        "Unblocked" to "بلاک ہٹا دیا"
     )
 }
