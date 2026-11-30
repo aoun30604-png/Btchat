@@ -12,6 +12,8 @@ import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.Ringtone
@@ -59,7 +61,10 @@ val APP_UUID: UUID = UUID.fromString("8ce255c0-200a-11e0-ac64-0800200c9a66")
 
 interface LinkEvents {
     fun onHello(id: String, name: String)
-    fun onText(id: Long, text: String)
+    fun onText(id: Long, text: String, replyId: Long, replyText: String)
+    fun onTyping()
+    fun onPhoto(bytes: ByteArray)
+    fun onStatus(id: Long, ts: Long, kind: Int, text: String)
     fun onAck(id: Long, status: Int)
     fun onFileStart(id: Long, name: String, size: Long, kind: Int)
     fun onFileProgress(id: Long, percent: Int)
@@ -76,6 +81,8 @@ interface UiListener {
     fun onCallStateChanged()
     fun onCallsChanged()
     fun onNote(text: String)
+    fun onTyping(peerId: String)
+    fun onStatusChanged()
     fun isViewing(peerId: String): Boolean
 }
 
@@ -149,6 +156,33 @@ class BtLink(
         val frame = ByteBuffer.allocate(8 + b.size).putLong(id).put(b).array()
         writer.execute { send(1, frame) }
     }
+
+    fun sendTextReply(id: Long, t: String, replyId: Long, replyText: String) {
+        val b = t.toByteArray(Charsets.UTF_8)
+        val rb = replyText.toByteArray(Charsets.UTF_8)
+        val rlen = if (rb.size > 400) 400 else rb.size
+        val frame = ByteBuffer.allocate(8 + 8 + 2 + rlen + b.size)
+            .putLong(id).putLong(replyId).putShort(rlen.toShort()).put(rb, 0, rlen).put(b).array()
+        writer.execute { send(11, frame) }
+    }
+
+    fun sendTyping() {
+        writer.execute { send(10, byteArrayOf(1)) }
+    }
+
+    fun sendPhoto(bytes: ByteArray) {
+        writer.execute { send(12, bytes) }
+    }
+
+    fun sendStatus(id: Long, ts: Long, kind: Int, text: String) {
+        val tb = text.toByteArray(Charsets.UTF_8)
+        val frame = ByteBuffer.allocate(8 + 8 + 1 + tb.size).putLong(id).putLong(ts).put(kind.toByte()).put(tb).array()
+        writer.execute { send(13, frame) }
+    }
+
+    private val audioFrames = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun sampleAudioFrames(): Int = audioFrames.getAndSet(0)
 
     fun sendAck(id: Long, status: Int) {
         val frame = ByteBuffer.allocate(9).putLong(id).put(status.toByte()).array()
@@ -313,10 +347,34 @@ class BtLink(
                 when (t) {
                     1 -> if (n >= 8) {
                         val id = ByteBuffer.wrap(d).getLong()
-                        ev.onText(id, String(d, 8, n - 8, Charsets.UTF_8))
+                        ev.onText(id, String(d, 8, n - 8, Charsets.UTF_8), 0L, "")
                         sendAck(id, 1)
                     }
-                    2 -> if (live) track?.write(d, 0, n)
+                    2 -> {
+                        audioFrames.incrementAndGet()
+                        if (live) track?.write(d, 0, n)
+                    }
+                    10 -> ev.onTyping()
+                    11 -> if (n >= 18) {
+                        val bb = ByteBuffer.wrap(d)
+                        val id = bb.getLong()
+                        val rid = bb.getLong()
+                        val rl = bb.getShort().toInt() and 0xFFFF
+                        if (18 + rl <= n) {
+                            val rt = String(d, 18, rl, Charsets.UTF_8)
+                            val tx = String(d, 18 + rl, n - 18 - rl, Charsets.UTF_8)
+                            ev.onText(id, tx, rid, rt)
+                            sendAck(id, 1)
+                        }
+                    }
+                    12 -> ev.onPhoto(d)
+                    13 -> if (n >= 17) {
+                        val bb = ByteBuffer.wrap(d)
+                        val id = bb.getLong()
+                        val ts = bb.getLong()
+                        val k = bb.get().toInt()
+                        ev.onStatus(id, ts, k, String(d, 17, n - 17, Charsets.UTF_8))
+                    }
                     3 -> if (n > 0) handleCall(d[0].toInt())
                     4 -> if (n >= 9) {
                         val bb = ByteBuffer.wrap(d)
@@ -430,24 +488,54 @@ class BtLink(
 
 // ======================= data =======================
 
-class Contact(val peerId: String, var name: String, var address: String, var lastSeen: Long)
+class Contact(
+    val peerId: String, var name: String, var address: String, var lastSeen: Long,
+    var blocked: Boolean = false, var muted: Boolean = false, var pinned: Boolean = false
+)
+
+class Status(
+    val id: Long, val peerId: String, val mine: Boolean, val kind: Int, val body: String,
+    var path: String?, val ts: Long, var seen: Boolean
+)
 
 class CallLog(val cid: Long, val peerId: String, val name: String, val dir: Int, val ts: Long, val dur: Long)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 1) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 2) {
     override fun onCreate(d: SQLiteDatabase) {
-        d.execSQL("CREATE TABLE contacts(peerId TEXT PRIMARY KEY, name TEXT, address TEXT, lastSeen INTEGER)")
+        d.execSQL(
+            "CREATE TABLE contacts(peerId TEXT PRIMARY KEY, name TEXT, address TEXT, lastSeen INTEGER, " +
+                "blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0)"
+        )
         d.execSQL(
             "CREATE TABLE msgs(id INTEGER, mine INTEGER, peerId TEXT, body TEXT, status INTEGER, isFile INTEGER, " +
                 "fileName TEXT, fileSize INTEGER, fileKind INTEGER, progress INTEGER, path TEXT, ts INTEGER, " +
-                "unread INTEGER, PRIMARY KEY(id, mine))"
+                "unread INTEGER, replyId INTEGER DEFAULT 0, replyText TEXT, PRIMARY KEY(id, mine))"
         )
         d.execSQL("CREATE TABLE calls(cid INTEGER PRIMARY KEY AUTOINCREMENT, peerId TEXT, name TEXT, dir INTEGER, ts INTEGER, dur INTEGER)")
+        createStatusTables(d)
     }
 
-    override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {}
+    private fun createStatusTables(d: SQLiteDatabase) {
+        d.execSQL(
+            "CREATE TABLE IF NOT EXISTS status(id INTEGER, mine INTEGER, peerId TEXT, kind INTEGER, body TEXT, " +
+                "path TEXT, ts INTEGER, seen INTEGER, PRIMARY KEY(id, mine))"
+        )
+        d.execSQL("CREATE TABLE IF NOT EXISTS statusSent(id INTEGER, peerId TEXT, PRIMARY KEY(id, peerId))")
+    }
 
-    private val cols = "id, mine, peerId, body, status, isFile, fileName, fileSize, fileKind, progress, path, ts, unread"
+    override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {
+        if (o < 2) {
+            d.execSQL("ALTER TABLE contacts ADD COLUMN blocked INTEGER DEFAULT 0")
+            d.execSQL("ALTER TABLE contacts ADD COLUMN muted INTEGER DEFAULT 0")
+            d.execSQL("ALTER TABLE contacts ADD COLUMN pinned INTEGER DEFAULT 0")
+            d.execSQL("ALTER TABLE msgs ADD COLUMN replyId INTEGER DEFAULT 0")
+            d.execSQL("ALTER TABLE msgs ADD COLUMN replyText TEXT")
+            createStatusTables(d)
+        }
+    }
+
+    private val cols = "id, mine, peerId, body, status, isFile, fileName, fileSize, fileKind, progress, path, ts, unread, replyId, replyText"
+    private val ccols = "peerId, name, address, lastSeen, blocked, muted, pinned"
 
     private fun readMsg(c: Cursor): Msg {
         val m = Msg(c.getLong(0), c.getInt(1) == 1, c.getString(3) ?: "")
@@ -461,8 +549,15 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 1) {
         m.path = c.getString(10)
         m.ts = c.getLong(11)
         m.unread = c.getInt(12) == 1
+        m.replyId = c.getLong(13)
+        m.replyText = c.getString(14) ?: ""
         return m
     }
+
+    private fun readContact(c: Cursor) = Contact(
+        c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getLong(3),
+        c.getInt(4) == 1, c.getInt(5) == 1, c.getInt(6) == 1
+    )
 
     fun saveMsg(m: Msg) {
         val v = ContentValues()
@@ -479,6 +574,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 1) {
         v.put("path", m.path)
         v.put("ts", m.ts)
         v.put("unread", if (m.unread) 1 else 0)
+        v.put("replyId", m.replyId)
+        v.put("replyText", m.replyText)
         writableDatabase.insertWithOnConflict("msgs", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
@@ -545,12 +642,20 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 1) {
     }
 
     fun saveContact(c: Contact) {
-        val v = ContentValues()
-        v.put("peerId", c.peerId)
-        v.put("name", c.name)
-        v.put("address", c.address)
-        v.put("lastSeen", c.lastSeen)
-        writableDatabase.insertWithOnConflict("contacts", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+        val w = writableDatabase
+        w.execSQL(
+            "INSERT OR IGNORE INTO contacts(peerId, name, address, lastSeen, blocked, muted, pinned) VALUES(?,?,?,?,0,0,0)",
+            arrayOf<Any>(c.peerId, c.name, c.address, c.lastSeen)
+        )
+        w.execSQL(
+            "UPDATE contacts SET name=?, address=?, lastSeen=? WHERE peerId=?",
+            arrayOf<Any>(c.name, c.address, c.lastSeen, c.peerId)
+        )
+    }
+
+    fun setContactFlag(peer: String, col: String, v: Boolean) {
+        if (col != "blocked" && col != "muted" && col != "pinned") return
+        writableDatabase.execSQL("UPDATE contacts SET $col=? WHERE peerId=?", arrayOf<Any>(if (v) 1 else 0, peer))
     }
 
     fun touchContact(id: String, ts: Long) {
@@ -563,16 +668,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 1) {
 
     fun contacts(): ArrayList<Contact> {
         val out = ArrayList<Contact>()
-        readableDatabase.rawQuery("SELECT peerId, name, address, lastSeen FROM contacts ORDER BY lastSeen DESC", null).use { c ->
-            while (c.moveToNext()) out.add(Contact(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getLong(3)))
+        readableDatabase.rawQuery("SELECT $ccols FROM contacts ORDER BY lastSeen DESC", null).use { c ->
+            while (c.moveToNext()) out.add(readContact(c))
         }
         return out
     }
 
     fun contact(id: String): Contact? {
         var r: Contact? = null
-        readableDatabase.rawQuery("SELECT peerId, name, address, lastSeen FROM contacts WHERE peerId=?", arrayOf(id)).use { c ->
-            if (c.moveToFirst()) r = Contact(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getLong(3))
+        readableDatabase.rawQuery("SELECT $ccols FROM contacts WHERE peerId=?", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) r = readContact(c)
         }
         return r
     }
@@ -602,6 +707,85 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 1) {
     fun clearCalls() {
         writableDatabase.delete("calls", null, null)
     }
+
+    // ---- status ----
+
+    private fun readStatus(c: Cursor) = Status(
+        c.getLong(0), c.getString(2) ?: "", c.getInt(1) == 1, c.getInt(3), c.getString(4) ?: "",
+        c.getString(5), c.getLong(6), c.getInt(7) == 1
+    )
+
+    private val scols = "id, mine, peerId, kind, body, path, ts, seen"
+
+    private fun putStatus(s: Status): ContentValues {
+        val v = ContentValues()
+        v.put("id", s.id)
+        v.put("mine", if (s.mine) 1 else 0)
+        v.put("peerId", s.peerId)
+        v.put("kind", s.kind)
+        v.put("body", s.body)
+        v.put("path", s.path)
+        v.put("ts", s.ts)
+        v.put("seen", if (s.seen) 1 else 0)
+        return v
+    }
+
+    fun saveStatus(s: Status) {
+        writableDatabase.insertWithOnConflict("status", null, putStatus(s), SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun saveStatusIfNew(s: Status) {
+        writableDatabase.insertWithOnConflict("status", null, putStatus(s), SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun purgeStatuses(before: Long): ArrayList<String> {
+        val paths = ArrayList<String>()
+        readableDatabase.rawQuery("SELECT path FROM status WHERE ts<? AND path IS NOT NULL", arrayOf(before.toString())).use { c ->
+            while (c.moveToNext()) paths.add(c.getString(0))
+        }
+        writableDatabase.delete("status", "ts<?", arrayOf(before.toString()))
+        return paths
+    }
+
+    fun allStatuses(): ArrayList<Status> {
+        val out = ArrayList<Status>()
+        readableDatabase.rawQuery("SELECT $scols FROM status ORDER BY ts", null).use { c ->
+            while (c.moveToNext()) out.add(readStatus(c))
+        }
+        return out
+    }
+
+    fun statusesOf(peer: String): ArrayList<Status> {
+        val out = ArrayList<Status>()
+        readableDatabase.rawQuery("SELECT $scols FROM status WHERE peerId=? ORDER BY ts", arrayOf(peer)).use { c ->
+            while (c.moveToNext()) out.add(readStatus(c))
+        }
+        return out
+    }
+
+    fun setStatusPath(id: Long, mine: Int, path: String) {
+        writableDatabase.execSQL("UPDATE status SET path=? WHERE id=? AND mine=?", arrayOf<Any>(path, id, mine))
+    }
+
+    fun markStatusSeen(id: Long, mine: Int) {
+        writableDatabase.execSQL("UPDATE status SET seen=1 WHERE id=? AND mine=?", arrayOf<Any>(id, mine))
+    }
+
+    fun deleteStatus(id: Long, mine: Int) {
+        writableDatabase.delete("status", "id=? AND mine=?", arrayOf(id.toString(), mine.toString()))
+    }
+
+    fun statusSent(id: Long, peer: String): Boolean {
+        var r = false
+        readableDatabase.rawQuery("SELECT 1 FROM statusSent WHERE id=? AND peerId=?", arrayOf(id.toString(), peer)).use { c ->
+            r = c.moveToFirst()
+        }
+        return r
+    }
+
+    fun markStatusSent(id: Long, peer: String) {
+        writableDatabase.execSQL("INSERT OR IGNORE INTO statusSent(id, peerId) VALUES(?,?)", arrayOf<Any>(id, peer))
+    }
 }
 
 // ======================= hub (lives as long as the app process) =======================
@@ -614,8 +798,20 @@ class LinkHandler : LinkEvents {
         Hub.onHello(this, id, name)
     }
 
-    override fun onText(id: Long, text: String) {
-        if (peerId.isNotEmpty()) Hub.onText(this, id, text)
+    override fun onText(id: Long, text: String, replyId: Long, replyText: String) {
+        if (peerId.isNotEmpty()) Hub.onText(this, id, text, replyId, replyText)
+    }
+
+    override fun onTyping() {
+        if (peerId.isNotEmpty()) Hub.onTyping(this)
+    }
+
+    override fun onPhoto(bytes: ByteArray) {
+        if (peerId.isNotEmpty()) Hub.onPhoto(this, bytes)
+    }
+
+    override fun onStatus(id: Long, ts: Long, kind: Int, text: String) {
+        if (peerId.isNotEmpty()) Hub.onStatus(this, id, ts, kind, text)
     }
 
     override fun onAck(id: Long, status: Int) {
@@ -747,6 +943,7 @@ object Hub {
         myName = prefs.getString("name", null) ?: (Build.MODEL ?: "My phone")
         bt = (app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
         Notif.init()
+        try { purgeOldStatuses() } catch (_: Exception) { }
     }
 
     private fun helloBytes(): ByteArray = (myId + "\n" + myName).toByteArray(Charsets.UTF_8)
@@ -815,6 +1012,7 @@ object Hub {
                 if (links.containsKey(c.peerId)) continue
                 if (myId >= c.peerId) continue
                 if (c.address.isEmpty()) continue
+                if (c.blocked) continue
                 val d = try {
                     a.getRemoteDevice(c.address)
                 } catch (e: Exception) {
@@ -877,6 +1075,11 @@ object Hub {
             return
         }
         h.peerId = id
+        val c0 = db.contact(id)
+        if (c0 != null && c0.blocked) {
+            h.link.close()
+            return
+        }
         var toClose: BtLink? = null
         var dropNew = false
         synchronized(lock) {
@@ -904,10 +1107,14 @@ object Hub {
         }
         val addr = h.link.address()
         db.saveContact(Contact(id, name, addr, System.currentTimeMillis()))
+        val link = h.link
         for (m in db.pendingText(id)) {
-            h.link.sendText(m.id, m.text)
+            if (m.replyId != 0L) link.sendTextReply(m.id, m.text, m.replyId, m.replyText)
+            else link.sendText(m.id, m.text)
             db.setStatus(m.id, 1, 1)
         }
+        sendMyPhoto(link)
+        sendAllStatusesTo(link, id)
         ui?.onContactsChanged()
         ui?.onMessagesChanged(id)
         HubService.refresh()
@@ -935,13 +1142,15 @@ object Hub {
 
     // ---- messages ----
 
-    fun onText(h: LinkHandler, id: Long, text: String) {
+    fun onText(h: LinkHandler, id: Long, text: String, replyId: Long, replyText: String) {
         val m = Msg(id, false, text)
         m.peerId = h.peerId
         m.unread = true
+        m.replyId = replyId
+        m.replyText = replyText
         db.saveMsg(m)
         if (ui?.isViewing(h.peerId) == true) markRead(h.peerId)
-        else Notif.message(h.peerId, db.contact(h.peerId)?.name ?: "New message", text)
+        else if (db.contact(h.peerId)?.muted != true) Notif.message(h.peerId, db.contact(h.peerId)?.name ?: tr("New message"), text)
         ui?.onMessagesChanged(h.peerId)
     }
 
@@ -951,6 +1160,10 @@ object Hub {
     }
 
     fun onFileStart(h: LinkHandler, id: Long, name: String, size: Long, kind: Int) {
+        if (kind == 4) {
+            statusFileIds.add(id)
+            return
+        }
         val m = Msg(id, false, "")
         m.peerId = h.peerId
         m.isFile = true
@@ -969,6 +1182,11 @@ object Hub {
     }
 
     fun onFileDone(h: LinkHandler, id: Long, path: String) {
+        if (statusFileIds.remove(id)) {
+            db.setStatusPath(id, 0, path)
+            ui?.onStatusChanged()
+            return
+        }
         db.finishFile(id, 0, path)
         if (ui?.isViewing(h.peerId) == true) {
             markRead(h.peerId)
@@ -981,7 +1199,7 @@ object Hub {
                 mime.startsWith("video/") -> "\uD83C\uDFAC Video"
                 else -> "\uD83D\uDCCE " + fname
             }
-            Notif.message(h.peerId, db.contact(h.peerId)?.name ?: "New file", preview)
+            if (db.contact(h.peerId)?.muted != true) Notif.message(h.peerId, db.contact(h.peerId)?.name ?: tr("New file"), preview)
         }
         ui?.onMessagesChanged(h.peerId)
     }
@@ -999,14 +1217,27 @@ object Hub {
         }
     }
 
-    fun sendText(peer: String, text: String) {
+    fun snippet(m: Msg): String {
+        val t = when {
+            m.isFile && m.fileKind == 3 && m.fileName.startsWith("voice_") -> "\uD83C\uDFA4 " + tr("Voice message")
+            m.isFile -> "\uD83D\uDCCE " + m.fileName
+            else -> m.text
+        }
+        return if (t.length > 80) t.substring(0, 80) else t
+    }
+
+    fun sendText(peer: String, text: String, reply: Msg? = null) {
         val m = Msg(newId(), true, text)
         m.peerId = peer
         m.status = 0
+        if (reply != null) {
+            m.replyId = reply.id
+            m.replyText = snippet(reply)
+        }
         db.saveMsg(m)
         val l = links[peer]
         if (l != null && l.alive) {
-            l.sendText(m.id, text)
+            if (m.replyId != 0L) l.sendTextReply(m.id, text, m.replyId, m.replyText) else l.sendText(m.id, text)
             db.setStatus(m.id, 1, 1)
         }
         ui?.onMessagesChanged(peer)
@@ -1118,6 +1349,298 @@ object Hub {
     fun cancelSend(m: Msg) {
         links[m.peerId]?.cancelFile(m.id)
         deleteMessage(m)
+    }
+
+    // ---- language ----
+    fun lang(): String = prefs.getString("lang", "en") ?: "en"
+
+    fun tr(s: String): String = if (lang() == "ur") (I18n.ur[s] ?: s) else s
+
+    // ---- contacts: block / mute / pin ----
+    fun setContactFlag(peer: String, col: String, v: Boolean) {
+        db.setContactFlag(peer, col, v)
+        if (col == "blocked" && v) links[peer]?.close()
+        ui?.onContactsChanged()
+    }
+
+    // ---- typing ----
+    private val lastTypingSent = ConcurrentHashMap<String, Long>()
+
+    fun sendTyping(peer: String) {
+        val now = System.currentTimeMillis()
+        val last = lastTypingSent[peer] ?: 0L
+        if (now - last < 3000) return
+        lastTypingSent[peer] = now
+        links[peer]?.sendTyping()
+    }
+
+    fun onTyping(h: LinkHandler) {
+        ui?.onTyping(h.peerId)
+    }
+
+    // ---- profile photo ----
+    fun myPhotoFile(): File = File(app.filesDir, "profile.jpg")
+
+    fun photoFile(peer: String): File = File(File(app.filesDir, "photos"), peer + ".jpg")
+
+    private fun sendMyPhoto(l: BtLink) {
+        val f = myPhotoFile()
+        if (f.exists() && f.length() > 0 && f.length() < 60000) {
+            try { l.sendPhoto(f.readBytes()) } catch (_: Exception) { }
+        }
+    }
+
+    fun onPhoto(h: LinkHandler, bytes: ByteArray) {
+        try {
+            File(app.filesDir, "photos").mkdirs()
+            photoFile(h.peerId).writeBytes(bytes)
+        } catch (_: Exception) {
+        }
+        ui?.onContactsChanged()
+    }
+
+    fun setMyPhoto(uri: Uri) {
+        Thread {
+            if (prepareImage(uri, 128, 85, true, myPhotoFile())) {
+                for (l in links.values) sendMyPhoto(l)
+                ui?.onContactsChanged()
+            } else {
+                ui?.onNote("Could not read this photo.")
+            }
+        }.start()
+    }
+
+    fun prepareImage(uri: Uri, maxSide: Int, quality: Int, square: Boolean, out: File): Boolean {
+        try {
+            val cr = app.contentResolver
+            val o = BitmapFactory.Options()
+            o.inJustDecodeBounds = true
+            cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+            var s = 1
+            while (o.outWidth / s > maxSide * 2 || o.outHeight / s > maxSide * 2) s *= 2
+            val o2 = BitmapFactory.Options()
+            o2.inSampleSize = s
+            var bmp: Bitmap = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) } ?: return false
+            if (square) {
+                val side = minOf(bmp.width, bmp.height)
+                bmp = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+            }
+            val k = maxSide.toFloat() / maxOf(bmp.width, bmp.height)
+            if (k < 1f) {
+                bmp = Bitmap.createScaledBitmap(
+                    bmp, (bmp.width * k).toInt().coerceAtLeast(1), (bmp.height * k).toInt().coerceAtLeast(1), true
+                )
+            }
+            out.parentFile?.mkdirs()
+            FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+            return true
+        } catch (e: Exception) {
+            return false
+        }
+    }
+
+    // ---- status (24 hours) ----
+    private val statusFileIds = ConcurrentHashMap.newKeySet<Long>()
+    private const val DAY = 24L * 3600L * 1000L
+
+    fun purgeOldStatuses() {
+        for (p in db.purgeStatuses(System.currentTimeMillis() - DAY)) {
+            try { File(p).delete() } catch (_: Exception) { }
+        }
+    }
+
+    private fun sendStatusTo(l: BtLink, peer: String, s: Status) {
+        if (db.statusSent(s.id, peer)) return
+        if (s.kind == 0) {
+            db.markStatusSent(s.id, peer)
+            l.sendStatus(s.id, s.ts, 0, s.body)
+        } else {
+            val p = s.path ?: return
+            val f = File(p)
+            if (!f.exists()) return
+            l.sendStatus(s.id, s.ts, 1, "")
+            Thread {
+                try {
+                    l.sendFile(s.id, f.name, f.length(), 4, FileInputStream(f)) { pct ->
+                        if (pct >= 100) db.markStatusSent(s.id, peer)
+                    }
+                } catch (_: Exception) {
+                }
+            }.start()
+        }
+    }
+
+    private fun sendAllStatusesTo(l: BtLink, peer: String) {
+        val now = System.currentTimeMillis()
+        for (s in db.statusesOf(myId)) {
+            if (now - s.ts < DAY) sendStatusTo(l, peer, s)
+        }
+    }
+
+    fun postTextStatus(text: String) {
+        val s = Status(newId(), myId, true, 0, text, null, System.currentTimeMillis(), true)
+        db.saveStatus(s)
+        for ((peer, l) in links) {
+            if (l.alive) sendStatusTo(l, peer, s)
+        }
+        ui?.onStatusChanged()
+    }
+
+    fun postImageStatus(uri: Uri) {
+        Thread {
+            val id = newId()
+            val dir = receivedDir(app)
+            dir.mkdirs()
+            val f = File(dir, "status_" + id + ".jpg")
+            if (!prepareImage(uri, 1080, 80, false, f)) {
+                ui?.onNote("Could not read this photo.")
+                return@Thread
+            }
+            val s = Status(id, myId, true, 1, "", f.absolutePath, System.currentTimeMillis(), true)
+            db.saveStatus(s)
+            for ((peer, l) in links) {
+                if (l.alive) sendStatusTo(l, peer, s)
+            }
+            ui?.onStatusChanged()
+        }.start()
+    }
+
+    fun deleteMyStatus(s: Status) {
+        db.deleteStatus(s.id, 1)
+        val p = s.path
+        if (p != null) {
+            try { File(p).delete() } catch (_: Exception) { }
+        }
+        ui?.onStatusChanged()
+    }
+
+    fun onStatus(h: LinkHandler, id: Long, ts: Long, kind: Int, text: String) {
+        if (System.currentTimeMillis() - ts > DAY) return
+        db.saveStatusIfNew(Status(id, h.peerId, false, kind, text, null, ts, false))
+        ui?.onStatusChanged()
+    }
+
+    // ---- forward ----
+    fun forward(m: Msg, peer: String) {
+        if (!m.isFile) {
+            sendText(peer, m.text)
+            return
+        }
+        val p = m.path ?: return
+        Thread {
+            try {
+                val src = File(p)
+                val dst = File(src.parentFile, "fwd_" + System.currentTimeMillis() + "_" + m.fileName)
+                src.copyTo(dst, overwrite = true)
+                sendLocalFile(peer, dst, m.fileName, m.fileKind)
+            } catch (e: Exception) {
+                ui?.onNote("Could not forward: " + e.message)
+            }
+        }.start()
+    }
+
+    // ---- call quality (called about once a second during a call) ----
+    fun callQuality(): Int {
+        val p = callPeer ?: return 0
+        val n = links[p]?.sampleAudioFrames() ?: 0
+        return if (n >= 20) 3 else if (n >= 12) 2 else 1
+    }
+
+    // ---- backup / restore ----
+    fun exportBackup(): String {
+        val tmp = File(app.cacheDir, "btchat-backup.zip")
+        java.util.zip.ZipOutputStream(FileOutputStream(tmp)).use { z ->
+            fun add(name: String, f: File) {
+                if (!f.exists() || !f.isFile) return
+                z.putNextEntry(java.util.zip.ZipEntry(name))
+                FileInputStream(f).use { it.copyTo(z) }
+                z.closeEntry()
+            }
+            add("btchat.db", app.getDatabasePath("btchat.db"))
+            z.putNextEntry(java.util.zip.ZipEntry("meta.txt"))
+            z.write((myId + "\n" + myName + "\n").toByteArray(Charsets.UTF_8))
+            z.closeEntry()
+            add("profile.jpg", myPhotoFile())
+            receivedDir(app).listFiles()?.forEach { add("files/" + it.name, it) }
+            File(app.filesDir, "photos").listFiles()?.forEach { add("photos/" + it.name, it) }
+        }
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HHmm", java.util.Locale.US).format(java.util.Date())
+        val name = "BTChat-backup-" + stamp + ".zip"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cv = ContentValues()
+            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+            cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download")
+            val u = app.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: throw IOException("cannot create backup file")
+            val o = app.contentResolver.openOutputStream(u) ?: throw IOException("cannot write backup file")
+            o.use { out -> FileInputStream(tmp).use { it.copyTo(out) } }
+            tmp.delete()
+            return name
+        }
+        val dest = File(app.getExternalFilesDir(null) ?: app.filesDir, name)
+        tmp.copyTo(dest, overwrite = true)
+        tmp.delete()
+        return dest.absolutePath
+    }
+
+    fun restoreBackup(uri: Uri): String? {
+        try {
+            val dir = receivedDir(app)
+            dir.mkdirs()
+            val photos = File(app.filesDir, "photos")
+            photos.mkdirs()
+            var newId: String? = null
+            var newName: String? = null
+            var gotDb = false
+            val dbTmp = File(app.cacheDir, "restore.db")
+            val ins = app.contentResolver.openInputStream(uri) ?: return "Cannot open this file."
+            java.util.zip.ZipInputStream(ins).use { z ->
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    val n = e.name
+                    val base = File(n).name
+                    if (n == "btchat.db") {
+                        FileOutputStream(dbTmp).use { z.copyTo(it) }
+                        gotDb = true
+                    } else if (n == "meta.txt") {
+                        val parts = String(z.readBytes(), Charsets.UTF_8).split("\n")
+                        if (parts.size >= 2) {
+                            newId = parts[0]
+                            newName = parts[1]
+                        }
+                    } else if (n == "profile.jpg") {
+                        FileOutputStream(myPhotoFile()).use { z.copyTo(it) }
+                    } else if (n.startsWith("files/")) {
+                        FileOutputStream(File(dir, base)).use { z.copyTo(it) }
+                    } else if (n.startsWith("photos/")) {
+                        FileOutputStream(File(photos, base)).use { z.copyTo(it) }
+                    }
+                    z.closeEntry()
+                }
+            }
+            if (!gotDb) return "This is not a BT Chat backup."
+            for (l in links.values) l.close()
+            db.close()
+            val dest = app.getDatabasePath("btchat.db")
+            dbTmp.copyTo(dest, overwrite = true)
+            File(dest.path + "-journal").delete()
+            db = Db(app)
+            val id2 = newId
+            if (id2 != null && id2.isNotEmpty()) {
+                myId = id2
+                prefs.edit().putString("id", id2).apply()
+            }
+            val nm2 = newName
+            if (nm2 != null && nm2.isNotEmpty()) {
+                myName = nm2
+                prefs.edit().putString("name", nm2).apply()
+            }
+            ui?.onContactsChanged()
+            return null
+        } catch (e: Exception) {
+            return "Restore failed: " + e.message
+        }
     }
 
     // ---- calls ----
@@ -1327,12 +1850,12 @@ object Notif {
                 if (vib) d = d or Notification.DEFAULT_VIBRATE
                 b.setDefaults(d)
             }
-            val ri = RemoteInput.Builder("reply").setLabel("Reply").build()
+            val ri = RemoteInput.Builder("reply").setLabel(Hub.tr("Reply")).build()
             val ri2 = Intent(Hub.app, ReplyReceiver::class.java)
             ri2.putExtra("peer", peer)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val rpi = PendingIntent.getBroadcast(Hub.app, msgId(peer), ri2, flags)
-            b.addAction(Notification.Action.Builder(icon(), "Reply", rpi).addRemoteInput(ri).build())
+            b.addAction(Notification.Action.Builder(icon(), Hub.tr("Reply"), rpi).addRemoteInput(ri).build())
             nm().notify(msgId(peer), b.build())
         } catch (_: Exception) {
         }
@@ -1350,14 +1873,14 @@ object Notif {
             val b = builder(CH_CALL)
                 .setSmallIcon(R.drawable.ic_notif)
                 .setContentTitle(name)
-                .setContentText("Incoming call")
+                .setContentText(Hub.tr("Incoming call"))
                 .setCategory(Notification.CATEGORY_CALL)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(full)
                 .setFullScreenIntent(full, true)
-                .addAction(Notification.Action.Builder(icon(), "Decline", dec).build())
-                .addAction(Notification.Action.Builder(icon(), "Accept", acc).build())
+                .addAction(Notification.Action.Builder(icon(), Hub.tr("Decline"), dec).build())
+                .addAction(Notification.Action.Builder(icon(), Hub.tr("Accept"), acc).build())
             if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_MAX)
             nm().notify(ID_CALL, b.build())
         } catch (_: Exception) {
@@ -1370,13 +1893,13 @@ object Notif {
             val b = builder(CH_SERVICE)
                 .setSmallIcon(R.drawable.ic_notif)
                 .setContentTitle(name)
-                .setContentText("Call in progress")
+                .setContentText(Hub.tr("Call in progress"))
                 .setCategory(Notification.CATEGORY_CALL)
                 .setOngoing(true)
                 .setUsesChronometer(true)
                 .setWhen(System.currentTimeMillis())
                 .setContentIntent(openApp(2005, "call", "1"))
-                .addAction(Notification.Action.Builder(icon(), "Hang up", hang).build())
+                .addAction(Notification.Action.Builder(icon(), Hub.tr("Hang up"), hang).build())
             nm().notify(ID_CALL, b.build())
         } catch (_: Exception) {
         }
@@ -1390,7 +1913,7 @@ object Notif {
         try {
             val b = builder(CH_MISSED)
                 .setSmallIcon(R.drawable.ic_notif)
-                .setContentTitle("Missed call")
+                .setContentTitle(Hub.tr("Missed call"))
                 .setContentText(name)
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MISSED_CALL)
@@ -1404,8 +1927,8 @@ object Notif {
         try {
             val b = builder(CH_ALERT)
                 .setSmallIcon(R.drawable.ic_notif)
-                .setContentTitle("Bluetooth is off")
-                .setContentText("You are disconnected from nearby phones. Tap to turn it on.")
+                .setContentTitle(Hub.tr("Bluetooth is off"))
+                .setContentText(Hub.tr("You are disconnected from nearby phones. Tap to turn it on."))
                 .setAutoCancel(true)
                 .setContentIntent(openApp(3001, "enableBt", true))
             nm().notify(ID_BT, b.build())
@@ -1489,9 +2012,9 @@ class HubService : Service() {
 
     private fun statusText(): String {
         val a = Hub.bt
-        if (a == null || !a.isEnabled) return "Bluetooth is off. Tap to open."
+        if (a == null || !a.isEnabled) return Hub.tr("Bluetooth is off. Tap to open.")
         val n = Hub.onlineCount()
-        return if (n > 0) n.toString() + " connected" else "Looking for nearby phones"
+        return if (n > 0) n.toString() + " " + Hub.tr("connected") else Hub.tr("Looking for nearby phones")
     }
 
     fun enter(call: Boolean) {

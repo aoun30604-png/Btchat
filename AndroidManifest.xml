@@ -17,6 +17,7 @@
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
 
     <application
+        android:supportsRtl="true"
         android:icon="@mipmap/ic_launcher"
         android:label="BT Chat"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">

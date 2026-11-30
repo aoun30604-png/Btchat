@@ -59,6 +59,9 @@ import android.text.TextWatcher
 import android.view.WindowManager
 import android.widget.Switch
 import java.io.IOException
+import android.content.res.Configuration
+import android.view.ViewOutlineProvider
+import java.util.Locale
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -92,6 +95,8 @@ class Msg(val id: Long, val mine: Boolean, val text: String, val system: Boolean
     var path: String? = null
     var ts = System.currentTimeMillis()
     var unread = false
+    var replyId = 0L
+    var replyText = ""
 }
 
 fun receivedDir(ctx: Context): File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "received")
@@ -337,10 +342,14 @@ class MainActivity : Activity(), UiListener {
     private val teal = Color.parseColor("#0F766E")
     private val tealDark = Color.parseColor("#115E59")
     private val tealLight = Color.parseColor("#CCFBF1")
-    private val pageBg = Color.parseColor("#F1F5F9")
-    private val ink = Color.parseColor("#0F172A")
-    private val gray = Color.parseColor("#64748B")
-    private val line = Color.parseColor("#E2E8F0")
+    private val dark: Boolean get() = Hub.flag("dark", false)
+    private val surface: Int get() = if (dark) Color.parseColor("#1E293B") else Color.WHITE
+    private val pageBg: Int get() = if (dark) Color.parseColor("#0F172A") else Color.parseColor("#F1F5F9")
+    private val ink: Int get() = if (dark) Color.parseColor("#E2E8F0") else Color.parseColor("#0F172A")
+    private val gray: Int get() = if (dark) Color.parseColor("#94A3B8") else Color.parseColor("#64748B")
+    private val line: Int get() = if (dark) Color.parseColor("#334155") else Color.parseColor("#E2E8F0")
+    private val btnBg: Int get() = if (dark) Color.parseColor("#134E4A") else tealLight
+    private val btnFg: Int get() = if (dark) Color.parseColor("#99F6E4") else tealDark
     private val green = Color.parseColor("#16A34A")
     private val red = Color.parseColor("#DC2626")
     private val palette = intArrayOf(
@@ -404,10 +413,19 @@ class MainActivity : Activity(), UiListener {
     private var player: MediaPlayer? = null
     private var playingId = 0L
     private var capFile: File? = null
+    private var photoRefresh = false
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
-    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+    private fun tr(s: String): String = Hub.tr(s)
+
+    private fun toast(t: String) = Toast.makeText(this, tr(t), Toast.LENGTH_LONG).show()
+
+    private fun backArrow(): String = if (Hub.lang() == "ur") "\u2192" else "\u2190"
+
+    private fun dlg(): AlertDialog.Builder =
+        if (dark && Build.VERSION.SDK_INT >= 21) AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        else AlertDialog.Builder(this)
 
     private fun rounded(color: Int, r: Int) = GradientDrawable().apply {
         setColor(color)
@@ -420,13 +438,13 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun label(t: String, size: Float, color: Int) = TextView(this).apply {
-        text = t
+        text = tr(t)
         textSize = size
         setTextColor(color)
     }
 
     private fun btn(t: String, bg: Int, fg: Int, click: () -> Unit) = Button(this).apply {
-        text = t
+        text = tr(t)
         isAllCaps = false
         textSize = 15f
         setTextColor(fg)
@@ -459,22 +477,59 @@ class MainActivity : Activity(), UiListener {
 
     private fun colorFor(key: String): Int = palette[(key.hashCode() and 0x7fffffff) % palette.size]
 
+    private val photoCache = HashMap<String, Bitmap>()
+
+    private fun decodeSampled(path: String, maxSide: Int): Bitmap? = try {
+        val o = BitmapFactory.Options()
+        o.inJustDecodeBounds = true
+        BitmapFactory.decodeFile(path, o)
+        var s = 1
+        while (o.outWidth / s > maxSide || o.outHeight / s > maxSide) s *= 2
+        val o2 = BitmapFactory.Options()
+        o2.inSampleSize = s
+        BitmapFactory.decodeFile(path, o2)
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun photoOf(key: String): Bitmap? {
+        val f = if (key == Hub.myId) Hub.myPhotoFile() else Hub.photoFile(key)
+        if (!f.exists()) return null
+        val tag = key + "_" + f.lastModified()
+        val c = photoCache[tag]
+        if (c != null) return c
+        val b = decodeSampled(f.absolutePath, 256)
+        if (b != null) photoCache[tag] = b
+        return b
+    }
+
     private fun avatar(name: String, key: String, size: Int, online: Boolean): View {
         val f = FrameLayout(this)
-        val tv = TextView(this)
-        tv.text = if (name.isEmpty()) "?" else name.substring(0, 1).uppercase()
-        tv.gravity = Gravity.CENTER
-        tv.setTextColor(Color.WHITE)
-        tv.textSize = size * 0.4f
-        tv.setTypeface(null, Typeface.BOLD)
-        tv.background = circle(colorFor(key))
-        f.addView(tv, FrameLayout.LayoutParams(dp(size), dp(size)))
+        val ph = photoOf(key)
+        if (ph != null) {
+            val iv = ImageView(this)
+            iv.setImageBitmap(ph)
+            iv.scaleType = ImageView.ScaleType.CENTER_CROP
+            iv.background = circle(colorFor(key))
+            iv.outlineProvider = ViewOutlineProvider.BACKGROUND
+            iv.clipToOutline = true
+            f.addView(iv, FrameLayout.LayoutParams(dp(size), dp(size)))
+        } else {
+            val tv = TextView(this)
+            tv.text = if (name.isEmpty()) "?" else name.substring(0, 1).uppercase()
+            tv.gravity = Gravity.CENTER
+            tv.setTextColor(Color.WHITE)
+            tv.textSize = size * 0.4f
+            tv.setTypeface(null, Typeface.BOLD)
+            tv.background = circle(colorFor(key))
+            f.addView(tv, FrameLayout.LayoutParams(dp(size), dp(size)))
+        }
         if (online) {
             val dot = View(this)
             val g = GradientDrawable()
             g.shape = GradientDrawable.OVAL
             g.setColor(green)
-            g.setStroke(dp(2), Color.WHITE)
+            g.setStroke(dp(2), surface)
             dot.background = g
             f.addView(dot, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.END or Gravity.BOTTOM))
         }
@@ -497,11 +552,17 @@ class MainActivity : Activity(), UiListener {
         body = FrameLayout(this)
         frame.addView(body, FrameLayout.LayoutParams(M, M))
         val splash = SplashView(this)
-        frame.addView(splash, FrameLayout.LayoutParams(M, M))
+        val showSplash = (b == null)
+        if (showSplash) frame.addView(splash, FrameLayout.LayoutParams(M, M))
         setContentView(frame)
+        if (b != null) tab = b.getInt("tab", 0)
         showHome()
         Hub.start()
         handleIntent(intent)
+        if (!showSplash) {
+            askPermissions()
+            return
+        }
         var done = false
         splash.start {
             if (!done) {
@@ -512,6 +573,30 @@ class MainActivity : Activity(), UiListener {
                 }.start()
             }
         }
+    }
+
+    companion object {
+        val sysLocale: Locale = Locale.getDefault()
+    }
+
+    override fun attachBaseContext(base: Context) {
+        val lang = base.getSharedPreferences("profile", Context.MODE_PRIVATE).getString("lang", "en")
+        if (lang == "ur") {
+            val cfg = Configuration(base.resources.configuration)
+            val loc = Locale("ur")
+            Locale.setDefault(loc)
+            cfg.setLocale(loc)
+            cfg.setLayoutDirection(loc)
+            super.attachBaseContext(base.createConfigurationContext(cfg))
+        } else {
+            Locale.setDefault(sysLocale)
+            super.attachBaseContext(base)
+        }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putInt("tab", tab)
     }
 
     override fun onResume() {
@@ -604,13 +689,34 @@ class MainActivity : Activity(), UiListener {
                 Hub.setSettingString("ringtone", u?.toString())
                 toast("Ringtone saved")
             }
+            14 -> {
+                val u = data?.data
+                if (u != null) {
+                    photoRefresh = true
+                    Hub.setMyPhoto(u)
+                    toast("Photo updated")
+                }
+            }
         }
     }
 
     // ================= UiListener =================
 
     override fun onContactsChanged() {
-        runOnUiThread { refreshCurrent() }
+        runOnUiThread {
+            if (photoRefresh && screen == 0 && tab == 2) {
+                photoRefresh = false
+                showTab()
+            } else {
+                refreshCurrent()
+            }
+        }
+    }
+
+    override fun onTyping(peerId: String) {
+    }
+
+    override fun onStatusChanged() {
     }
 
     override fun onMessagesChanged(peerId: String) {
@@ -652,7 +758,7 @@ class MainActivity : Activity(), UiListener {
         h.setBackgroundColor(teal)
         h.gravity = Gravity.CENTER_VERTICAL
         h.setPadding(dp(8), dp(14), dp(12), dp(14))
-        h.addView(label("\u2190", 24f, Color.WHITE).apply {
+        h.addView(label(backArrow(), 24f, Color.WHITE).apply {
             setPadding(dp(8), 0, dp(14), 0)
             setOnClickListener { onBack() }
         })
@@ -684,7 +790,7 @@ class MainActivity : Activity(), UiListener {
         root.addView(content, lp(M, 0, 1f))
 
         val bar = LinearLayout(this)
-        bar.setBackgroundColor(Color.WHITE)
+        bar.setBackgroundColor(surface)
         tabIcons.clear()
         tabTexts.clear()
         val icons = arrayOf("\uD83D\uDCAC", "\uD83D\uDCDE", "\uD83D\uDC64")
@@ -728,7 +834,7 @@ class MainActivity : Activity(), UiListener {
 
     private fun updateHomeSub() {
         val n = Hub.onlineCount()
-        homeSub?.text = "You: " + Hub.myName + "  \u2022  ID " + Hub.myId + "  \u2022  " + n + " online"
+        homeSub?.text = tr("You") + ": " + Hub.myName + "  \u2022  ID " + Hub.myId + "  \u2022  " + n + " " + tr("online")
     }
 
     private fun refreshHome() {
@@ -794,7 +900,7 @@ class MainActivity : Activity(), UiListener {
         val unread = unreads[c.peerId] ?: 0
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
-        wrap.setBackgroundColor(Color.WHITE)
+        wrap.setBackgroundColor(surface)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -837,9 +943,9 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun contactMenu(c: Contact) {
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle(c.name)
-            .setItems(arrayOf("Clear chat", "Delete contact and chat")) { _, which ->
+            .setItems(arrayOf(tr("Clear chat"), tr("Delete contact and chat"))) { _, which ->
                 if (which == 0) Hub.clearChat(c.peerId) else Hub.deleteContact(c.peerId)
             }
             .show()
@@ -862,9 +968,9 @@ class MainActivity : Activity(), UiListener {
         lv.setOnItemClickListener { _, _, pos, _ -> startCall(callList[pos].peerId) }
         lv.setOnItemLongClickListener { _, _, pos, _ ->
             val cl = callList[pos]
-            AlertDialog.Builder(this)
+            dlg()
                 .setTitle(cl.name)
-                .setItems(arrayOf("Delete this entry", "Clear all call history")) { _, which ->
+                .setItems(arrayOf(tr("Delete this entry"), tr("Clear all call history"))) { _, which ->
                     if (which == 0) Hub.db.deleteCall(cl.cid) else Hub.db.clearCalls()
                     reloadCalls()
                 }
@@ -889,7 +995,7 @@ class MainActivity : Activity(), UiListener {
     private fun callRow(c: CallLog): View {
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
-        wrap.setBackgroundColor(Color.WHITE)
+        wrap.setBackgroundColor(surface)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -901,9 +1007,9 @@ class MainActivity : Activity(), UiListener {
         nm.setTypeface(null, Typeface.BOLD)
         mid.addView(nm)
         val what = when (c.dir) {
-            0 -> "\u2199 Incoming"
-            1 -> "\u2197 Outgoing"
-            else -> "\u2199 Missed"
+            0 -> "\u2199 " + tr("Incoming")
+            1 -> "\u2197 " + tr("Outgoing")
+            else -> "\u2199 " + tr("Missed")
         }
         val extra = if (c.dur > 0) "  \u2022  " + fmtDur(c.dur) else ""
         mid.addView(label(what + extra, 13f, if (c.dir == 2) red else gray))
@@ -927,15 +1033,20 @@ class MainActivity : Activity(), UiListener {
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
         card.gravity = Gravity.CENTER_HORIZONTAL
-        card.background = rounded(Color.WHITE, 16)
+        card.background = rounded(surface, 16)
         card.setPadding(dp(16), dp(20), dp(16), dp(20))
-        card.addView(avatar(Hub.myName, Hub.myId, 84, false))
+        val myAv = avatar(Hub.myName, Hub.myId, 84, false)
+        myAv.setOnClickListener { pickImage(14) }
+        card.addView(myAv)
+        card.addView(label("Tap the picture to change your photo", 12f, gray).apply { setPadding(0, dp(6), 0, 0) })
         val idv = label("ID " + Hub.myId, 14f, gray)
         idv.setPadding(0, dp(10), 0, dp(14))
         card.addView(idv)
         val nameIn = EditText(this)
         nameIn.setText(Hub.myName)
-        nameIn.hint = "Your name"
+        nameIn.hint = tr("Your name")
+        nameIn.setTextColor(ink)
+        nameIn.setHintTextColor(gray)
         nameIn.isSingleLine = true
         nameIn.background = rounded(pageBg, 12)
         nameIn.setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -957,28 +1068,52 @@ class MainActivity : Activity(), UiListener {
                 "\u2022 Messages are saved on this phone. If a contact is offline, your message waits and is sent when they come back.",
             14f, ink
         )
-        info.background = rounded(Color.WHITE, 16)
+        info.background = rounded(surface, 16)
         info.setPadding(dp(16), dp(14), dp(16), dp(14))
         col.addView(info, lp(M, W).apply { topMargin = dp(14) })
-        col.addView(btn("Add a phone", tealLight, tealDark) { showAdd() }, lp(M, W).apply { topMargin = dp(14) })
-        col.addView(btn("Open Bluetooth settings", tealLight, tealDark) {
+        col.addView(btn("Add a phone", btnBg, btnFg) { showAdd() }, lp(M, W).apply { topMargin = dp(14) })
+        col.addView(btn("Open Bluetooth settings", btnBg, btnFg) {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         }, lp(M, W).apply { topMargin = dp(8) })
+        val gen = LinearLayout(this)
+        gen.orientation = LinearLayout.VERTICAL
+        gen.background = rounded(surface, 16)
+        gen.setPadding(dp(16), dp(12), dp(16), dp(12))
+        gen.addView(label("Language and appearance", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        gen.addView(
+            btn(tr("Language") + ": " + (if (Hub.lang() == "ur") "\u0627\u0631\u062F\u0648" else "English"), btnBg, btnFg) {
+                chooseLanguage()
+            }, lp(M, W).apply { topMargin = dp(8) }
+        )
+        val dr = LinearLayout(this)
+        dr.gravity = Gravity.CENTER_VERTICAL
+        dr.setPadding(0, dp(10), 0, dp(4))
+        dr.addView(label("Dark mode", 15f, ink), lp(0, W, 1f))
+        val ds = Switch(this)
+        ds.isChecked = dark
+        ds.setOnCheckedChangeListener { _, c ->
+            Hub.setFlag("dark", c)
+            recreate()
+        }
+        dr.addView(ds)
+        gen.addView(dr)
+        col.addView(gen, lp(M, W).apply { topMargin = dp(14) })
+
         val snd = LinearLayout(this)
         snd.orientation = LinearLayout.VERTICAL
-        snd.background = rounded(Color.WHITE, 16)
+        snd.background = rounded(surface, 16)
         snd.setPadding(dp(16), dp(12), dp(16), dp(12))
         snd.addView(label("Notifications and sounds", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         snd.addView(switchRow("Message sound", "msgSound"))
         snd.addView(switchRow("Message vibration", "msgVibrate"))
         snd.addView(switchRow("Call ringtone", "ringSound"))
         snd.addView(switchRow("Call vibration", "ringVibrate"))
-        snd.addView(btn("Choose call ringtone", tealLight, tealDark) { pickRingtone() }, lp(M, W).apply { topMargin = dp(6) })
+        snd.addView(btn("Choose call ringtone", btnBg, btnFg) { pickRingtone() }, lp(M, W).apply { topMargin = dp(6) })
         col.addView(snd, lp(M, W).apply { topMargin = dp(14) })
 
         val bgc = LinearLayout(this)
         bgc.orientation = LinearLayout.VERTICAL
-        bgc.background = rounded(Color.WHITE, 16)
+        bgc.background = rounded(surface, 16)
         bgc.setPadding(dp(16), dp(12), dp(16), dp(12))
         bgc.addView(label("Keep BT Chat running", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         bgc.addView(label("To get messages and calls when the app is closed, allow these:", 13f, gray).apply {
@@ -986,13 +1121,13 @@ class MainActivity : Activity(), UiListener {
         })
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         val batOk = Build.VERSION.SDK_INT >= 23 && pm.isIgnoringBatteryOptimizations(packageName)
-        bgc.addView(btn("1. Notifications", tealLight, tealDark) { openNotifSettings() }, lp(M, W))
+        bgc.addView(btn("1. Notifications", btnBg, btnFg) { openNotifSettings() }, lp(M, W))
         bgc.addView(
-            btn(if (batOk) "2. Battery: unrestricted \u2713" else "2. Battery: tap to allow", tealLight, tealDark) {
+            btn(if (batOk) "2. Battery: unrestricted \u2713" else "2. Battery: tap to allow", btnBg, btnFg) {
                 openBatterySettings()
             }, lp(M, W).apply { topMargin = dp(6) }
         )
-        bgc.addView(btn("3. Auto-start (Huawei, vivo, Oppo, Xiaomi)", tealLight, tealDark) { openAutoStart() }, lp(M, W).apply { topMargin = dp(6) })
+        bgc.addView(btn("3. Auto-start (Huawei, vivo, Oppo, Xiaomi)", btnBg, btnFg) { openAutoStart() }, lp(M, W).apply { topMargin = dp(6) })
         bgc.addView(label("Also lock BT Chat in the Recent apps list so the phone does not close it.", 12f, gray).apply {
             setPadding(0, dp(8), 0, 0)
         })
@@ -1031,7 +1166,7 @@ class MainActivity : Activity(), UiListener {
                 val nm = d.name ?: d.address
                 val r = LinearLayout(this@MainActivity)
                 r.gravity = Gravity.CENTER_VERTICAL
-                r.setBackgroundColor(Color.WHITE)
+                r.setBackgroundColor(surface)
                 r.setPadding(dp(14), dp(12), dp(14), dp(12))
                 r.addView(avatar(nm, d.address, 44, false))
                 val col = LinearLayout(this@MainActivity)
@@ -1045,7 +1180,7 @@ class MainActivity : Activity(), UiListener {
         }
         lv.setOnItemClickListener { _, _, pos, _ ->
             val d = devs[pos]
-            status.text = "Connecting to " + (d.name ?: d.address) + "..."
+            status.text = tr("Connecting to") + " " + (d.name ?: d.address) + "..."
             Thread {
                 val ok = Hub.dial(d, true)
                 runOnUiThread {
@@ -1053,7 +1188,7 @@ class MainActivity : Activity(), UiListener {
                         toast("Connected")
                         showHome()
                     } else {
-                        status.text = "Could not connect. Open BT Chat on that phone and try again."
+                        status.text = tr("Could not connect. Open BT Chat on that phone and try again.")
                     }
                 }
             }.start()
@@ -1065,7 +1200,7 @@ class MainActivity : Activity(), UiListener {
             }, lp(M, W))
         }
         root.addView(status, lp(M, W))
-        root.addView(btn("Pair a new phone (Bluetooth settings)", tealLight, tealDark) {
+        root.addView(btn("Pair a new phone (Bluetooth settings)", btnBg, btnFg) {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         }, lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), dp(14)) })
         setScreen(root)
@@ -1085,7 +1220,7 @@ class MainActivity : Activity(), UiListener {
         header.setBackgroundColor(teal)
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(dp(8), dp(10), dp(12), dp(10))
-        header.addView(label("\u2190", 24f, Color.WHITE).apply {
+        header.addView(label(backArrow(), 24f, Color.WHITE).apply {
             setPadding(dp(8), 0, dp(10), 0)
             setOnClickListener { showHome() }
         })
@@ -1106,8 +1241,8 @@ class MainActivity : Activity(), UiListener {
         val menuB = label("\u22EE", 24f, Color.WHITE)
         menuB.gravity = Gravity.CENTER
         menuB.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setItems(arrayOf("Clear chat", "Delete contact and chat")) { _, which ->
+            dlg()
+                .setItems(arrayOf(tr("Clear chat"), tr("Delete contact and chat"))) { _, which ->
                     if (which == 0) Hub.clearChat(peer) else {
                         Hub.deleteContact(peer)
                         showHome()
@@ -1144,7 +1279,7 @@ class MainActivity : Activity(), UiListener {
         root.addView(off, lp(M, W))
 
         val bar = LinearLayout(this)
-        bar.setBackgroundColor(Color.WHITE)
+        bar.setBackgroundColor(surface)
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(10), dp(8), dp(10), dp(8))
         val attach = label("\uD83D\uDCCE", 22f, ink)
@@ -1153,7 +1288,9 @@ class MainActivity : Activity(), UiListener {
         attach.setOnClickListener { showAttachMenu() }
         bar.addView(attach, lp(dp(46), dp(46)).apply { rightMargin = dp(8) })
         val input = EditText(this)
-        input.hint = "Type a message"
+        input.hint = tr("Type a message")
+        input.setTextColor(ink)
+        input.setHintTextColor(gray)
         input.isSingleLine = true
         input.imeOptions = EditorInfo.IME_ACTION_SEND
         input.background = rounded(pageBg, 22)
@@ -1187,7 +1324,7 @@ class MainActivity : Activity(), UiListener {
         root.addView(bar, lp(M, W))
 
         val rb = LinearLayout(this)
-        rb.setBackgroundColor(Color.WHITE)
+        rb.setBackgroundColor(surface)
         rb.gravity = Gravity.CENTER_VERTICAL
         rb.setPadding(dp(14), dp(8), dp(10), dp(8))
         rb.visibility = View.GONE
@@ -1223,7 +1360,7 @@ class MainActivity : Activity(), UiListener {
         val c = Hub.db.contact(chatPeer)
         val on = Hub.isOnline(chatPeer)
         val seen = c?.lastSeen ?: 0L
-        chatStatus?.text = if (on) "online" else if (seen > 0) "last seen " + fmtDay(seen) else "offline"
+        chatStatus?.text = if (on) tr("online") else if (seen > 0) tr("last seen") + " " + fmtDay(seen) else tr("offline")
         offlineBar?.visibility = if (on) View.GONE else View.VISIBLE
         if (resumed) Hub.markRead(chatPeer)
     }
@@ -1276,7 +1413,7 @@ class MainActivity : Activity(), UiListener {
         val fg = if (m.mine) Color.WHITE else ink
         val bubble = LinearLayout(this)
         bubble.orientation = LinearLayout.VERTICAL
-        bubble.background = rounded(if (m.mine) teal else Color.WHITE, 16)
+        bubble.background = rounded(if (m.mine) teal else surface, 16)
         bubble.setPadding(dp(12), dp(8), dp(12), dp(6))
         if (isVoice(m)) {
             val playing = playingId == m.id
@@ -1284,8 +1421,8 @@ class MainActivity : Activity(), UiListener {
             vl.gravity = Gravity.CENTER_VERTICAL
             vl.addView(label(if (playing) "\u23F8" else "\u25B6", 22f, fg))
             val vt = label(
-                if (m.progress < 100) "Voice message  " + m.progress + "%"
-                else "Voice message  " + fmtDur(voiceSecs(m.fileName)), 15f, fg
+                if (m.progress < 100) tr("Voice message") + "  " + m.progress + "%"
+                else tr("Voice message") + "  " + fmtDur(voiceSecs(m.fileName)), 15f, fg
             )
             vt.setPadding(dp(10), 0, dp(6), 0)
             vl.addView(vt)
@@ -1317,7 +1454,7 @@ class MainActivity : Activity(), UiListener {
             nm.maxWidth = dp(220)
             bubble.addView(nm)
             val sub = if (m.progress < 100) m.progress.toString() + "%  " + fmtSize(m.fileSize)
-            else fmtSize(m.fileSize) + "  \u2022  tap to open"
+            else fmtSize(m.fileSize) + "  \u2022  " + tr("tap to open")
             bubble.addView(label(sub, 12f, if (m.mine) tealLight else gray))
             if (m.progress < 100) {
                 val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
@@ -1350,9 +1487,9 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun showAttachMenu() {
-        val items = arrayOf("Take photo", "Record video", "Photo from gallery", "Video from gallery", "File")
-        AlertDialog.Builder(this)
-            .setTitle("Send")
+        val items = arrayOf(tr("Take photo"), tr("Record video"), tr("Photo from gallery"), tr("Video from gallery"), tr("File"))
+        dlg()
+            .setTitle(tr("Send"))
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> capture(false)
@@ -1400,22 +1537,23 @@ class MainActivity : Activity(), UiListener {
             i.putExtra(Intent.EXTRA_TEXT, m.text)
         }
         try {
-            startActivity(Intent.createChooser(i, "Share / Email"))
+            startActivity(Intent.createChooser(i, tr("Share / Email")))
         } catch (e: Exception) {
             toast("Nothing to share with")
         }
     }
 
     private fun msgMenu(m: Msg) {
-        val items = ArrayList<String>()
-        if (!m.isFile) items.add("Copy")
-        if (!m.isFile || m.progress >= 100) items.add("Share / Email")
-        if (m.isFile && m.progress >= 100) items.add("Save to phone")
-        if (m.isFile && m.mine && m.progress < 100) items.add("Cancel sending")
-        items.add("Delete")
-        AlertDialog.Builder(this)
-            .setItems(items.toTypedArray()) { _, which ->
-                when (items[which]) {
+        val keys = ArrayList<String>()
+        if (!m.isFile) keys.add("Copy")
+        if (!m.isFile || m.progress >= 100) keys.add("Share / Email")
+        if (m.isFile && m.progress >= 100) keys.add("Save to phone")
+        if (m.isFile && m.mine && m.progress < 100) keys.add("Cancel sending")
+        keys.add("Delete")
+        val labels = keys.map { tr(it) }.toTypedArray()
+        dlg()
+            .setItems(labels) { _, which ->
+                when (keys[which]) {
                     "Copy" -> {
                         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("message", m.text))
@@ -1595,6 +1733,26 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
+    // ================= language / photo =================
+
+    private fun chooseLanguage() {
+        val cur = Hub.lang()
+        dlg().setTitle(tr("Language"))
+            .setSingleChoiceItems(arrayOf("English", "\u0627\u0631\u062F\u0648"), if (cur == "ur") 1 else 0) { d, which ->
+                Hub.setSettingString("lang", if (which == 1) "ur" else "en")
+                d.dismiss()
+                recreate()
+            }
+            .show()
+    }
+
+    private fun pickImage(code: Int) {
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.type = "image/*"
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        startActivityForResult(Intent.createChooser(i, tr("Choose")), code)
+    }
+
     // ================= notifications / intents =================
 
     private fun handleIntent(i: Intent?) {
@@ -1771,7 +1929,7 @@ class MainActivity : Activity(), UiListener {
         i.type = mime
         i.addCategory(Intent.CATEGORY_OPENABLE)
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        startActivityForResult(Intent.createChooser(i, "Choose"), 10)
+        startActivityForResult(Intent.createChooser(i, tr("Choose")), 10)
     }
 
     private fun saveToPhone(m: Msg) {
@@ -1901,4 +2059,124 @@ class MainActivity : Activity(), UiListener {
         handler.removeCallbacks(ticker)
         if (Hub.ui === this) Hub.ui = null
     }
+}
+
+
+/** Urdu translations. Keys are the exact English strings used in the app. */
+object I18n {
+    val ur: Map<String, String> = mapOf(
+        "Chats" to "چیٹس",
+        "Calls" to "کالز",
+        "Me" to "میں",
+        "You" to "آپ",
+        "online" to "آن لائن",
+        "offline" to "آف لائن",
+        "typing..." to "لکھ رہا ہے...",
+        "last seen" to "آخری بار دیکھا گیا",
+        "connected" to "جڑے ہوئے ہیں",
+        "No contacts yet.\nTap + to add a paired phone." to "ابھی کوئی رابطہ نہیں۔\nجوڑا ہوا فون شامل کرنے کے لیے + دبائیں۔",
+        "Tap to chat" to "چیٹ کے لیے ٹیپ کریں",
+        "Clear chat" to "چیٹ صاف کریں",
+        "Delete contact and chat" to "رابطہ اور چیٹ حذف کریں",
+        "Unknown" to "نامعلوم",
+        "No calls yet." to "ابھی کوئی کال نہیں۔",
+        "Delete this entry" to "یہ اندراج حذف کریں",
+        "Clear all call history" to "تمام کال ہسٹری صاف کریں",
+        "Incoming" to "آنے والی",
+        "Outgoing" to "جانے والی",
+        "Missed" to "مس کال",
+        "Save name" to "نام محفوظ کریں",
+        "Saved" to "محفوظ ہو گیا",
+        "Your name" to "آپ کا نام",
+        ("How it works\n\n" +
+            "\u2022 Pair a phone once in Bluetooth settings, then tap Add phone.\n" +
+            "\u2022 After that, phones you added connect automatically whenever they are in range and BT Chat is open.\n" +
+            "\u2022 Messages are saved on this phone. If a contact is offline, your message waits and is sent when they come back.") to
+            ("یہ کیسے کام کرتا ہے\n\n" +
+                "\u2022 فون کو ایک بار بلوٹوتھ سیٹنگز میں جوڑیں، پھر فون شامل کریں دبائیں۔\n" +
+                "\u2022 اس کے بعد آپ کے شامل کیے ہوئے فون رینج میں آتے ہی خود جڑ جاتے ہیں، بشرطیکہ BT Chat کھلی ہو۔\n" +
+                "\u2022 میسیج اس فون میں محفوظ رہتے ہیں۔ اگر کوئی رابطہ آف لائن ہو تو آپ کا میسیج انتظار کرتا ہے اور اس کے واپس آتے ہی بھیج دیا جاتا ہے۔"),
+        "Add a phone" to "فون شامل کریں",
+        "Open Bluetooth settings" to "بلوٹوتھ سیٹنگز کھولیں",
+        "Language and appearance" to "زبان اور ظاہری شکل",
+        "Language" to "زبان",
+        "Dark mode" to "ڈارک موڈ",
+        "Tap the picture to change your photo" to "تصویر بدلنے کے لیے اس پر ٹیپ کریں",
+        "Photo updated" to "تصویر اپڈیٹ ہو گئی",
+        "Notifications and sounds" to "نوٹیفکیشن اور آوازیں",
+        "Message sound" to "میسیج کی آواز",
+        "Message vibration" to "میسیج پر وائبریشن",
+        "Call ringtone" to "کال کی رنگ ٹون",
+        "Call vibration" to "کال پر وائبریشن",
+        "Choose call ringtone" to "کال کی رنگ ٹون چنیں",
+        "Keep BT Chat running" to "BT Chat کو چلتا رکھیں",
+        "To get messages and calls when the app is closed, allow these:" to "ایپ بند ہونے پر بھی میسیج اور کالز لینے کے لیے یہ اجازتیں دیں:",
+        "1. Notifications" to "۱۔ نوٹیفکیشن",
+        "2. Battery: unrestricted \u2713" to "۲۔ بیٹری: بغیر پابندی \u2713",
+        "2. Battery: tap to allow" to "۲۔ بیٹری: اجازت کے لیے ٹیپ کریں",
+        "3. Auto-start (Huawei, vivo, Oppo, Xiaomi)" to "۳۔ آٹو سٹارٹ (Huawei، vivo، Oppo، Xiaomi)",
+        "Also lock BT Chat in the Recent apps list so the phone does not close it." to "BT Chat کو Recent apps میں لاک بھی کر دیں تاکہ فون اسے بند نہ کرے۔",
+        "Choose a phone you have already paired in Bluetooth settings. BT Chat must be open on that phone." to "بلوٹوتھ سیٹنگز میں پہلے سے جوڑا ہوا فون چنیں۔ اس فون پر BT Chat کھلی ہونی چاہیے۔",
+        "No paired phones found. Pair one first." to "کوئی جوڑا ہوا فون نہیں ملا۔ پہلے ایک فون جوڑیں۔",
+        "Pair a new phone (Bluetooth settings)" to "نیا فون جوڑیں (بلوٹوتھ سیٹنگز)",
+        "Connecting to" to "جڑ رہا ہے",
+        "Could not connect. Open BT Chat on that phone and try again." to "جڑ نہیں سکا۔ اس فون پر BT Chat کھول کر دوبارہ کوشش کریں۔",
+        "Connected" to "جڑ گیا",
+        "Type a message" to "میسیج لکھیں",
+        "Offline. Messages will be sent when this contact is back in range." to "آف لائن ہے۔ جیسے ہی یہ رابطہ رینج میں آئے گا میسیج بھیج دیے جائیں گے۔",
+        "tap to open" to "کھولنے کے لیے ٹیپ کریں",
+        "Voice message" to "وائس میسیج",
+        "Copy" to "کاپی کریں",
+        "Share / Email" to "شیئر / ای میل",
+        "Save to phone" to "فون میں محفوظ کریں",
+        "Cancel sending" to "بھیجنا منسوخ کریں",
+        "Delete" to "حذف کریں",
+        "Copied" to "کاپی ہو گیا",
+        "Send" to "بھیجیں",
+        "Take photo" to "تصویر کھینچیں",
+        "Record video" to "ویڈیو ریکارڈ کریں",
+        "Photo from gallery" to "گیلری سے تصویر",
+        "Video from gallery" to "گیلری سے ویڈیو",
+        "File" to "فائل",
+        "Choose" to "چنیں",
+        "Calling..." to "کال ہو رہی ہے...",
+        "Incoming call" to "کال آ رہی ہے",
+        "Decline" to "مسترد کریں",
+        "Accept" to "قبول کریں",
+        "Mute" to "خاموش",
+        "Muted" to "خاموش ہے",
+        "Speaker" to "سپیکر",
+        "Speaker on" to "سپیکر آن",
+        "End" to "ختم",
+        "This contact is offline." to "یہ رابطہ آف لائن ہے۔",
+        "Please allow the microphone, then try again." to "براہِ کرم مائیک کی اجازت دیں، پھر دوبارہ کوشش کریں۔",
+        "Cannot start a call right now." to "ابھی کال شروع نہیں ہو سکتی۔",
+        "Voice messages can be sent only while this contact is connected." to "وائس میسیج صرف اس وقت بھیجے جا سکتے ہیں جب یہ رابطہ جڑا ہو۔",
+        "Finish the call first." to "پہلے کال ختم کریں۔",
+        "Could not start recording" to "ریکارڈنگ شروع نہیں ہو سکی",
+        "Recording was too short." to "ریکارڈنگ بہت چھوٹی تھی۔",
+        "Cannot play this voice message" to "یہ وائس میسیج نہیں چل سکتا",
+        "No camera app found" to "کیمرہ ایپ نہیں ملی",
+        "On this Android version use Share to save the file." to "اس اینڈرائیڈ ورژن میں فائل محفوظ کرنے کے لیے شیئر استعمال کریں۔",
+        "Saved to your phone (BTChat folder)" to "فون میں محفوظ ہو گیا (BTChat فولڈر)",
+        "Ringtone saved" to "رنگ ٹون محفوظ ہو گئی",
+        "Cannot open the ringtone list" to "رنگ ٹون کی فہرست نہیں کھل سکی",
+        "Open Battery / Auto-start for BT Chat and allow it." to "BT Chat کے لیے بیٹری / آٹو سٹارٹ کھول کر اجازت دیں۔",
+        "No app found to open this file" to "یہ فائل کھولنے والی کوئی ایپ نہیں ملی",
+        "Nothing to share with" to "شیئر کرنے کے لیے کچھ نہیں ملا",
+        "This phone has no Bluetooth" to "اس فون میں بلوٹوتھ نہیں ہے",
+        "Bluetooth permission is needed. Open phone Settings > Apps > BT Chat > Permissions and allow it." to "بلوٹوتھ کی اجازت درکار ہے۔ فون کی Settings > Apps > BT Chat > Permissions میں جا کر اجازت دیں۔",
+        "Contact is offline. Files can only be sent while connected." to "رابطہ آف لائن ہے۔ فائلیں صرف جڑے ہونے پر بھیجی جا سکتی ہیں۔",
+        "Could not read this photo." to "یہ تصویر پڑھی نہیں جا سکی۔",
+        "Call in progress" to "کال جاری ہے",
+        "Hang up" to "کال بند کریں",
+        "Missed call" to "مس کال",
+        "Bluetooth is off" to "بلوٹوتھ بند ہے",
+        "You are disconnected from nearby phones. Tap to turn it on." to "آپ قریبی فونز سے کٹ گئے ہیں۔ آن کرنے کے لیے ٹیپ کریں۔",
+        "Reply" to "جواب دیں",
+        "Bluetooth is off. Tap to open." to "بلوٹوتھ بند ہے۔ کھولنے کے لیے ٹیپ کریں۔",
+        "Looking for nearby phones" to "قریبی فون ڈھونڈ رہا ہے",
+        "New message" to "نیا میسیج",
+        "New file" to "نئی فائل"
+    )
 }
