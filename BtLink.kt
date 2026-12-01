@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
+import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.RemoteInput
@@ -14,6 +15,12 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.Ringtone
@@ -490,7 +497,8 @@ class BtLink(
 
 class Contact(
     val peerId: String, var name: String, var address: String, var lastSeen: Long,
-    var blocked: Boolean = false, var muted: Boolean = false, var pinned: Boolean = false
+    var blocked: Boolean = false, var muted: Boolean = false, var pinned: Boolean = false,
+    var nick: String = ""
 )
 
 class Status(
@@ -500,11 +508,11 @@ class Status(
 
 class CallLog(val cid: Long, val peerId: String, val name: String, val dir: Int, val ts: Long, val dur: Long)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 2) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 3) {
     override fun onCreate(d: SQLiteDatabase) {
         d.execSQL(
             "CREATE TABLE contacts(peerId TEXT PRIMARY KEY, name TEXT, address TEXT, lastSeen INTEGER, " +
-                "blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0)"
+                "blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, nick TEXT)"
         )
         d.execSQL(
             "CREATE TABLE msgs(id INTEGER, mine INTEGER, peerId TEXT, body TEXT, status INTEGER, isFile INTEGER, " +
@@ -532,10 +540,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 2) {
             d.execSQL("ALTER TABLE msgs ADD COLUMN replyText TEXT")
             createStatusTables(d)
         }
+        if (o < 3) {
+            d.execSQL("ALTER TABLE contacts ADD COLUMN nick TEXT")
+        }
     }
 
     private val cols = "id, mine, peerId, body, status, isFile, fileName, fileSize, fileKind, progress, path, ts, unread, replyId, replyText"
-    private val ccols = "peerId, name, address, lastSeen, blocked, muted, pinned"
+    private val ccols = "peerId, name, address, lastSeen, blocked, muted, pinned, nick"
 
     private fun readMsg(c: Cursor): Msg {
         val m = Msg(c.getLong(0), c.getInt(1) == 1, c.getString(3) ?: "")
@@ -554,10 +565,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 2) {
         return m
     }
 
-    private fun readContact(c: Cursor) = Contact(
-        c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getLong(3),
-        c.getInt(4) == 1, c.getInt(5) == 1, c.getInt(6) == 1
-    )
+    private fun readContact(c: Cursor): Contact {
+        val nick = c.getString(7) ?: ""
+        val real = c.getString(1) ?: ""
+        return Contact(
+            c.getString(0), if (nick.isNotEmpty()) nick else real, c.getString(2) ?: "", c.getLong(3),
+            c.getInt(4) == 1, c.getInt(5) == 1, c.getInt(6) == 1, nick
+        )
+    }
 
     fun saveMsg(m: Msg) {
         val v = ContentValues()
@@ -680,6 +695,20 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 2) {
             if (c.moveToFirst()) r = readContact(c)
         }
         return r
+    }
+
+    fun setNick(peer: String, nick: String) {
+        writableDatabase.execSQL("UPDATE contacts SET nick=? WHERE peerId=?", arrayOf<Any>(nick, peer))
+    }
+
+    fun unreadMsgs(peer: String, limit: Int): ArrayList<Msg> {
+        val out = ArrayList<Msg>()
+        readableDatabase.rawQuery(
+            "SELECT $cols FROM msgs WHERE peerId=? AND mine=0 AND unread=1 ORDER BY ts DESC LIMIT " + limit, arrayOf(peer)
+        ).use { c ->
+            while (c.moveToNext()) out.add(readMsg(c))
+        }
+        return out
     }
 
     fun addCall(peer: String, name: String, dir: Int, ts: Long, dur: Long) {
@@ -1363,6 +1392,11 @@ object Hub {
         ui?.onContactsChanged()
     }
 
+    fun setNick(peer: String, nick: String) {
+        db.setNick(peer, nick)
+        ui?.onContactsChanged()
+    }
+
     // ---- typing ----
     private val lastTypingSent = ConcurrentHashMap<String, Long>()
 
@@ -1769,6 +1803,14 @@ object Notif {
     private const val ID_CALL = 2
     private const val ID_BT = 3
     private const val ID_MISSED = 4
+    private const val ID_SUMMARY = 5
+    private const val GROUP = "btchat_messages"
+    private val TEAL = Color.parseColor("#0F766E")
+    private val PALETTE = intArrayOf(
+        Color.parseColor("#0F766E"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"),
+        Color.parseColor("#DB2777"), Color.parseColor("#EA580C"), Color.parseColor("#CA8A04"),
+        Color.parseColor("#16A34A"), Color.parseColor("#0891B2")
+    )
 
     private fun nm(): NotificationManager =
         Hub.app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -1776,21 +1818,39 @@ object Notif {
     private fun msgChannel(s: Boolean, v: Boolean) =
         "msg_" + (if (s) "s" else "n") + (if (v) "v" else "n")
 
+    private fun channel(id: String, name: String, imp: Int, group: String, desc: String): NotificationChannel {
+        val ch = NotificationChannel(id, name, imp)
+        ch.group = group
+        ch.description = desc
+        return ch
+    }
+
     fun init() {
         if (Build.VERSION.SDK_INT < 26) return
         val m = nm()
-        m.createNotificationChannel(NotificationChannel(CH_SERVICE, "Running in background", NotificationManager.IMPORTANCE_LOW))
-        val call = NotificationChannel(CH_CALL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
+        m.createNotificationChannelGroup(NotificationChannelGroup("g_msgs", "Messages"))
+        m.createNotificationChannelGroup(NotificationChannelGroup("g_calls", "Calls"))
+        m.createNotificationChannelGroup(NotificationChannelGroup("g_system", "System"))
+        m.createNotificationChannel(
+            channel(CH_SERVICE, "Background service", NotificationManager.IMPORTANCE_LOW, "g_system",
+                "Shows that BT Chat is running and looking for nearby phones.")
+        )
+        val call = channel(CH_CALL, "Incoming calls", NotificationManager.IMPORTANCE_HIGH, "g_calls", "Rings when someone calls you.")
         call.setSound(null, null)
         call.enableVibration(false)
         m.createNotificationChannel(call)
-        m.createNotificationChannel(NotificationChannel(CH_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT))
-        m.createNotificationChannel(NotificationChannel(CH_ALERT, "Alerts", NotificationManager.IMPORTANCE_DEFAULT))
+        m.createNotificationChannel(
+            channel(CH_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT, "g_calls", "Tells you about calls you missed.")
+        )
+        m.createNotificationChannel(
+            channel(CH_ALERT, "Alerts", NotificationManager.IMPORTANCE_DEFAULT, "g_system",
+                "Important alerts, for example when Bluetooth is turned off.")
+        )
         for (s in booleanArrayOf(true, false)) {
             for (v in booleanArrayOf(true, false)) {
                 val nameTxt = "Messages " + (if (s) "with sound" else "silent") + (if (v) ", vibrate" else "")
                 val imp = if (s || v) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_LOW
-                val ch = NotificationChannel(msgChannel(s, v), nameTxt, imp)
+                val ch = channel(msgChannel(s, v), nameTxt, imp, "g_msgs", "Alerts for new messages and files.")
                 if (!s) ch.setSound(null, null)
                 ch.enableVibration(v)
                 m.createNotificationChannel(ch)
@@ -1816,12 +1876,44 @@ object Notif {
 
     private fun icon(): Icon = Icon.createWithResource(Hub.app, R.drawable.ic_notif)
 
+    /** Round picture of the contact (photo or coloured initial) for the notification. */
+    private fun avatarBitmap(peer: String, name: String): Bitmap {
+        val size = 128
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val f = Hub.photoFile(peer)
+        var photo: Bitmap? = null
+        if (f.exists()) {
+            photo = try { BitmapFactory.decodeFile(f.absolutePath) } catch (e: Exception) { null }
+        }
+        if (photo != null) {
+            val scaled = Bitmap.createScaledBitmap(photo, size, size, true)
+            c.drawCircle(size / 2f, size / 2f, size / 2f, p)
+            p.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            c.drawBitmap(scaled, 0f, 0f, p)
+        } else {
+            p.color = PALETTE[(peer.hashCode() and 0x7fffffff) % PALETTE.size]
+            c.drawCircle(size / 2f, size / 2f, size / 2f, p)
+            p.color = Color.WHITE
+            p.textSize = size * 0.5f
+            p.textAlign = Paint.Align.CENTER
+            p.typeface = Typeface.DEFAULT_BOLD
+            val ch = if (name.isEmpty()) "?" else name.substring(0, 1).uppercase()
+            c.drawText(ch, size / 2f, size / 2f - (p.descent() + p.ascent()) / 2f, p)
+        }
+        return out
+    }
+
     fun serviceNotification(text: String): Notification {
         val b = builder(CH_SERVICE)
             .setSmallIcon(R.drawable.ic_notif)
+            .setColor(TEAL)
             .setContentTitle("BT Chat")
             .setContentText(text)
             .setOngoing(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
             .setContentIntent(openApp(1, "home", true))
         if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_MIN)
         return b.build()
@@ -1829,20 +1921,44 @@ object Notif {
 
     private fun msgId(peer: String) = 1000 + (peer.hashCode() and 0xFFFF)
 
+    private fun publicVersion(): Notification =
+        builder(CH_ALERT)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setColor(TEAL)
+            .setContentTitle("BT Chat")
+            .setContentText(Hub.tr("New message"))
+            .build()
+
     fun message(peer: String, name: String, preview: String) {
         try {
+            val unread = Hub.db.unreadMsgs(peer, 5)
             val count = Hub.db.unreadCount(peer)
             val sound = Hub.flag("msgSound")
             val vib = Hub.flag("msgVibrate")
-            val title = if (count > 1) name + " (" + count + ")" else name
             val b = builder(msgChannel(sound, vib))
                 .setSmallIcon(R.drawable.ic_notif)
-                .setContentTitle(title)
-                .setContentText(preview)
-                .setStyle(Notification.BigTextStyle().bigText(preview))
+                .setLargeIcon(avatarBitmap(peer, name))
+                .setColor(TEAL)
+                .setContentTitle(name)
+                .setContentText(if (count > 1) count.toString() + " " + Hub.tr("new messages") else preview)
+                .setSubText("BT Chat")
+                .setShowWhen(true)
+                .setWhen(System.currentTimeMillis())
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
+                .setGroup(GROUP)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion())
                 .setContentIntent(openApp(msgId(peer), "peer", peer))
+            if (unread.size > 1) {
+                val st = Notification.InboxStyle()
+                for (k in unread.indices.reversed()) st.addLine(Hub.snippet(unread[k]))
+                st.setBigContentTitle(name)
+                if (count > unread.size) st.setSummaryText("+" + (count - unread.size) + " " + Hub.tr("more"))
+                b.setStyle(st)
+            } else {
+                b.setStyle(Notification.BigTextStyle().bigText(preview))
+            }
             if (Build.VERSION.SDK_INT < 26) {
                 b.setPriority(Notification.PRIORITY_HIGH)
                 var d = 0
@@ -1856,13 +1972,46 @@ object Notif {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val rpi = PendingIntent.getBroadcast(Hub.app, msgId(peer), ri2, flags)
             b.addAction(Notification.Action.Builder(icon(), Hub.tr("Reply"), rpi).addRemoteInput(ri).build())
+            val rd = Intent(Hub.app, ReplyReceiver::class.java)
+            rd.action = "read"
+            rd.putExtra("peer", peer)
+            val rdp = PendingIntent.getBroadcast(Hub.app, msgId(peer) + 100000, rd, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(icon(), Hub.tr("Mark as read"), rdp).build())
             nm().notify(msgId(peer), b.build())
+            postSummary()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun postSummary() {
+        try {
+            if (Build.VERSION.SDK_INT < 23) return
+            var n = 0
+            for (a in nm().activeNotifications) {
+                if (a.id >= 1000 && a.id <= 1000 + 0xFFFF) n++
+            }
+            if (n < 2) {
+                nm().cancel(ID_SUMMARY)
+                return
+            }
+            val b = builder(CH_SERVICE)
+                .setSmallIcon(R.drawable.ic_notif)
+                .setColor(TEAL)
+                .setContentTitle("BT Chat")
+                .setContentText(n.toString() + " " + Hub.tr("chats with new messages"))
+                .setGroup(GROUP)
+                .setGroupSummary(true)
+                .setAutoCancel(true)
+                .setContentIntent(openApp(ID_SUMMARY, "home", true))
+            if (Build.VERSION.SDK_INT >= 26) b.setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+            nm().notify(ID_SUMMARY, b.build())
         } catch (_: Exception) {
         }
     }
 
     fun cancelMessage(peer: String) {
         try { nm().cancel(msgId(peer)) } catch (_: Exception) { }
+        postSummary()
     }
 
     fun incomingCall(peer: String, name: String) {
@@ -1870,8 +2019,27 @@ object Notif {
             val full = openApp(2001, "call", peer)
             val acc = openApp(2002, "accept", peer)
             val dec = receiverIntent(2003, CallActionReceiver::class.java, "decline")
+            val avatar = avatarBitmap(peer, name)
+            if (Build.VERSION.SDK_INT >= 31) {
+                try {
+                    val person = android.app.Person.Builder().setName(name).setIcon(Icon.createWithBitmap(avatar)).setImportant(true).build()
+                    val nb = builder(CH_CALL)
+                        .setSmallIcon(R.drawable.ic_notif)
+                        .setColor(TEAL)
+                        .setStyle(Notification.CallStyle.forIncomingCall(person, dec, acc))
+                        .setCategory(Notification.CATEGORY_CALL)
+                        .setOngoing(true)
+                        .setContentIntent(full)
+                        .setFullScreenIntent(full, true)
+                    nm().notify(ID_CALL, nb.build())
+                    return
+                } catch (_: Exception) {
+                }
+            }
             val b = builder(CH_CALL)
                 .setSmallIcon(R.drawable.ic_notif)
+                .setLargeIcon(avatar)
+                .setColor(TEAL)
                 .setContentTitle(name)
                 .setContentText(Hub.tr("Incoming call"))
                 .setCategory(Notification.CATEGORY_CALL)
@@ -1892,6 +2060,7 @@ object Notif {
             val hang = receiverIntent(2004, CallActionReceiver::class.java, "hangup")
             val b = builder(CH_SERVICE)
                 .setSmallIcon(R.drawable.ic_notif)
+                .setColor(TEAL)
                 .setContentTitle(name)
                 .setContentText(Hub.tr("Call in progress"))
                 .setCategory(Notification.CATEGORY_CALL)
@@ -1913,6 +2082,7 @@ object Notif {
         try {
             val b = builder(CH_MISSED)
                 .setSmallIcon(R.drawable.ic_notif)
+                .setColor(TEAL)
                 .setContentTitle(Hub.tr("Missed call"))
                 .setContentText(name)
                 .setAutoCancel(true)
@@ -1927,8 +2097,10 @@ object Notif {
         try {
             val b = builder(CH_ALERT)
                 .setSmallIcon(R.drawable.ic_notif)
+                .setColor(TEAL)
                 .setContentTitle(Hub.tr("Bluetooth is off"))
                 .setContentText(Hub.tr("You are disconnected from nearby phones. Tap to turn it on."))
+                .setStyle(Notification.BigTextStyle().bigText(Hub.tr("You are disconnected from nearby phones. Tap to turn it on.")))
                 .setAutoCancel(true)
                 .setContentIntent(openApp(3001, "enableBt", true))
             nm().notify(ID_BT, b.build())
@@ -2102,6 +2274,11 @@ class ReplyReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         Hub.init(c)
         val peer = i.getStringExtra("peer") ?: return
+        if (i.action == "read") {
+            Hub.markRead(peer)
+            Notif.cancelMessage(peer)
+            return
+        }
         val txt = RemoteInput.getResultsFromIntent(i)?.getCharSequence("reply")?.toString()?.trim() ?: ""
         if (txt.isNotEmpty()) Hub.sendText(peer, txt)
         Hub.markRead(peer)

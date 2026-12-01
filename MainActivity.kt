@@ -272,6 +272,9 @@ class SplashView(ctx: Context) : View(ctx) {
         p.textSize = 14f * d
         p.color = Color.argb((200 * ta).toInt(), 204, 251, 241)
         c.drawText("Bluetooth messages & calls", cx, h * 0.57f + 26f * d, p)
+        p.textSize = 12f * d
+        p.color = Color.argb((170 * ta).toInt(), 204, 251, 241)
+        c.drawText(Hub.tr("Developed by") + " " + Hub.tr("Aoun Abbas"), cx, h * 0.95f, p)
 
         val y0 = h * 0.77f
         val bw = w * 0.27f
@@ -603,6 +606,10 @@ class MainActivity : Activity(), UiListener {
         super.onResume()
         resumed = true
         Hub.ui = this
+        if (pendingCore) {
+            pendingCore = false
+            askCorePermissions()
+        }
         refreshCurrent()
         renderCall()
         if (screen == 1) {
@@ -630,18 +637,69 @@ class MainActivity : Activity(), UiListener {
         Build.VERSION.SDK_INT < 31 ||
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
+    private var pendingCore = false
+
+    private fun notifEnabled(): Boolean =
+        (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).areNotificationsEnabled()
+
+    private fun explain(title: String, msg: String, ok: String, onOk: () -> Unit, onSkip: () -> Unit) {
+        dlg().setTitle(tr(title)).setMessage(tr(msg)).setCancelable(false)
+            .setPositiveButton(tr(ok)) { _, _ -> onOk() }
+            .setNegativeButton(tr("Not now")) { _, _ -> onSkip() }
+            .show()
+    }
+
+    /** Step 1: notifications (explained first), then Bluetooth + microphone, then background. */
     private fun askPermissions() {
+        val permMissing = Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if ((permMissing || !notifEnabled()) && !Hub.flag("notifAsked", false)) {
+            Hub.setFlag("notifAsked", true)
+            explain(
+                "Turn on notifications",
+                "Allow notifications so you never miss a message or an incoming call, even when the app is closed.",
+                "Allow",
+                {
+                    if (permMissing) {
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                    } else {
+                        pendingCore = true
+                        openNotifSettings()
+                    }
+                },
+                { askCorePermissions() }
+            )
+        } else {
+            askCorePermissions()
+        }
+    }
+
+    private fun askCorePermissions() {
         val need = ArrayList<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             need.add(Manifest.permission.RECORD_AUDIO)
         if (!hasBtPerm()) need.add(Manifest.permission.BLUETOOTH_CONNECT)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) need.add(Manifest.permission.POST_NOTIFICATIONS)
-        if (need.isEmpty()) afterPermissions() else requestPermissions(need.toTypedArray(), 1)
+        if (need.isEmpty()) {
+            afterPermissions()
+        } else if (!Hub.flag("coreExplained", false)) {
+            Hub.setFlag("coreExplained", true)
+            explain(
+                "Bluetooth and microphone",
+                "BT Chat uses Bluetooth to find and connect to nearby phones, and the microphone for voice messages and calls.",
+                "Continue",
+                { requestPermissions(need.toTypedArray(), 1) },
+                { afterPermissions() }
+            )
+        } else {
+            requestPermissions(need.toTypedArray(), 1)
+        }
     }
 
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
+        if (c == 2) {
+            askCorePermissions()
+            return
+        }
         if (!hasBtPerm()) {
             toast("Bluetooth permission is needed. Open phone Settings > Apps > BT Chat > Permissions and allow it.")
         } else {
@@ -656,6 +714,21 @@ class MainActivity : Activity(), UiListener {
         }
         Hub.startService(this)
         refreshCurrent()
+        if (a != null && a.isEnabled) maybeAskBackground()
+    }
+
+    private fun maybeAskBackground() {
+        if (Hub.flag("bgAsked", false)) return
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (Build.VERSION.SDK_INT >= 23 && pm.isIgnoringBatteryOptimizations(packageName)) return
+        Hub.setFlag("bgAsked", true)
+        explain(
+            "Keep running in the background",
+            "To receive messages and calls when the app is closed, allow BT Chat to run without battery limits.",
+            "Open settings",
+            { openBatterySettings() },
+            { }
+        )
     }
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
@@ -957,6 +1030,7 @@ class MainActivity : Activity(), UiListener {
     private fun contactMenu(c: Contact, inChat: Boolean = false) {
         val keys = ArrayList<String>()
         if (inChat) keys.add("Search")
+        keys.add("Rename")
         keys.add(if (c.muted) "Unmute chat" else "Mute chat")
         keys.add(if (c.pinned) "Unpin chat" else "Pin chat")
         keys.add(if (c.blocked) "Unblock" else "Block")
@@ -966,6 +1040,7 @@ class MainActivity : Activity(), UiListener {
         dlg().setTitle(c.name).setItems(labels) { _, which ->
             when (keys[which]) {
                 "Search" -> toggleSearch()
+                "Rename" -> renameContact(c)
                 "Mute chat" -> Hub.setContactFlag(c.peerId, "muted", true)
                 "Unmute chat" -> Hub.setContactFlag(c.peerId, "muted", false)
                 "Pin chat" -> Hub.setContactFlag(c.peerId, "pinned", true)
@@ -1168,6 +1243,17 @@ class MainActivity : Activity(), UiListener {
             setPadding(0, dp(8), 0, 0)
         })
         col.addView(bgc, lp(M, W).apply { topMargin = dp(14) })
+
+        val about = LinearLayout(this)
+        about.orientation = LinearLayout.VERTICAL
+        about.gravity = Gravity.CENTER_HORIZONTAL
+        about.background = rounded(surface, 16)
+        about.setPadding(dp(16), dp(14), dp(16), dp(14))
+        about.addView(label("About", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "" }
+        about.addView(label("BT Chat  " + (ver ?: ""), 14f, gray).apply { setPadding(0, dp(6), 0, 0) })
+        about.addView(label(tr("Developed by") + ": " + tr("Aoun Abbas"), 14f, ink).apply { setPadding(0, dp(4), 0, 0) })
+        col.addView(about, lp(M, W).apply { topMargin = dp(14) })
         sv.addView(col)
         return sv
     }
@@ -1752,7 +1838,10 @@ class MainActivity : Activity(), UiListener {
     private val ticker = object : Runnable {
         override fun run() {
             if (Hub.callState == 3 && Hub.callConnectedAt > 0) {
-                callTimerTv?.text = fmtDur((System.currentTimeMillis() - Hub.callConnectedAt) / 1000)
+                val q = Hub.callQuality()
+                val bars = if (q >= 3) "\u2582\u2584\u2586" else if (q == 2) "\u2582\u2584" else "\u2582"
+                callTimerTv?.text = fmtDur((System.currentTimeMillis() - Hub.callConnectedAt) / 1000) +
+                    "   " + tr("Signal") + " " + bars + (if (q <= 1) "  " + tr("Weak signal") else "")
                 handler.postDelayed(this, 1000)
             }
         }
@@ -1897,6 +1986,22 @@ class MainActivity : Activity(), UiListener {
             handler.removeCallbacks(ticker)
             handler.post(ticker)
         }
+    }
+
+    private fun renameContact(c: Contact) {
+        val et = EditText(this)
+        et.setText(c.nick)
+        et.hint = tr("Name")
+        et.isSingleLine = true
+        et.setTextColor(ink)
+        et.setHintTextColor(gray)
+        dlg().setTitle(tr("Rename")).setView(et)
+            .setPositiveButton(tr("Save")) { _, _ ->
+                Hub.setNick(c.peerId, et.text.toString().trim())
+                if (screen == 1 && chatPeer == c.peerId) showChat(c.peerId)
+            }
+            .setNegativeButton(tr("Cancel"), null)
+            .show()
     }
 
     // ================= language / photo =================
@@ -2359,6 +2464,29 @@ object I18n {
         "Unblock" to "بلاک ہٹائیں",
         "blocked" to "بلاک ہے",
         "Blocked. This contact can no longer connect to you." to "بلاک کر دیا۔ یہ رابطہ اب آپ سے نہیں جڑ سکے گا۔",
-        "Unblocked" to "بلاک ہٹا دیا"
+        "Unblocked" to "بلاک ہٹا دیا",
+        "Developed by" to "ڈیولپر",
+        "Aoun Abbas" to "عون عباس",
+        "About" to "ایپ کے بارے میں",
+        "Signal" to "سگنل",
+        "Weak signal" to "سگنل کمزور",
+        "Rename" to "نام بدلیں",
+        "Name" to "نام",
+        "Save" to "محفوظ کریں",
+        "Cancel" to "منسوخ",
+        "Not now" to "ابھی نہیں",
+        "Allow" to "اجازت دیں",
+        "Continue" to "آگے بڑھیں",
+        "Open settings" to "سیٹنگز کھولیں",
+        "Turn on notifications" to "نوٹیفکیشن آن کریں",
+        "Allow notifications so you never miss a message or an incoming call, even when the app is closed." to "نوٹیفکیشن کی اجازت دیں تاکہ ایپ بند ہونے پر بھی آپ کوئی میسیج یا آنے والی کال مس نہ کریں۔",
+        "Bluetooth and microphone" to "بلوٹوتھ اور مائیک",
+        "BT Chat uses Bluetooth to find and connect to nearby phones, and the microphone for voice messages and calls." to "BT Chat قریبی فون ڈھونڈنے اور جڑنے کے لیے بلوٹوتھ، اور وائس میسیج اور کالز کے لیے مائیک استعمال کرتی ہے۔",
+        "Keep running in the background" to "پس منظر میں چلتی رہے",
+        "To receive messages and calls when the app is closed, allow BT Chat to run without battery limits." to "ایپ بند ہونے پر بھی میسیج اور کالز لینے کے لیے BT Chat کو بیٹری کی پابندی کے بغیر چلنے دیں۔",
+        "new messages" to "نئے میسیج",
+        "more" to "مزید",
+        "chats with new messages" to "چیٹس میں نئے میسیج",
+        "Mark as read" to "پڑھا ہوا نشان لگائیں"
     )
 }
