@@ -627,6 +627,10 @@ class MainActivity : Activity(), UiListener {
     }
 
     override fun onBackPressed() {
+        if (statusView != null) {
+            closeStatus()
+            return
+        }
         if (callView != null) return
         if (screen != 0) showHome() else super.onBackPressed()
     }
@@ -770,6 +774,13 @@ class MainActivity : Activity(), UiListener {
                     toast("Photo updated")
                 }
             }
+            16 -> {
+                val u = data?.data
+                if (u != null) {
+                    Hub.postImageStatus(u)
+                    toast("Status posted")
+                }
+            }
         }
     }
 
@@ -777,7 +788,7 @@ class MainActivity : Activity(), UiListener {
 
     override fun onContactsChanged() {
         runOnUiThread {
-            if (photoRefresh && screen == 0 && tab == 2) {
+            if (photoRefresh && screen == 0 && tab == 3) {
                 photoRefresh = false
                 showTab()
             } else {
@@ -798,6 +809,7 @@ class MainActivity : Activity(), UiListener {
     }
 
     override fun onStatusChanged() {
+        runOnUiThread { if (screen == 0 && tab == 2) reloadStatus() }
     }
 
     override fun onMessagesChanged(peerId: String) {
@@ -874,9 +886,9 @@ class MainActivity : Activity(), UiListener {
         bar.setBackgroundColor(surface)
         tabIcons.clear()
         tabTexts.clear()
-        val icons = arrayOf("\uD83D\uDCAC", "\uD83D\uDCDE", "\uD83D\uDC64")
-        val names = arrayOf("Chats", "Calls", "Me")
-        for (i in 0..2) {
+        val icons = arrayOf("\uD83D\uDCAC", "\uD83D\uDCDE", "\u25CE", "\uD83D\uDC64")
+        val names = arrayOf("Chats", "Calls", "Status", "Me")
+        for (i in 0..3) {
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
             item.gravity = Gravity.CENTER
@@ -901,13 +913,14 @@ class MainActivity : Activity(), UiListener {
     private fun showTab() {
         val c = tabContent ?: return
         c.removeAllViews()
-        for (i in 0..2) {
+        for (i in 0..3) {
             tabTexts[i].setTextColor(if (i == tab) teal else gray)
             tabTexts[i].setTypeface(null, if (i == tab) Typeface.BOLD else Typeface.NORMAL)
         }
         when (tab) {
             0 -> c.addView(buildChats(), FrameLayout.LayoutParams(M, M))
             1 -> c.addView(buildCalls(), FrameLayout.LayoutParams(M, M))
+            2 -> c.addView(buildStatus(), FrameLayout.LayoutParams(M, M))
             else -> c.addView(buildMe(), FrameLayout.LayoutParams(M, M))
         }
         updateHomeSub()
@@ -920,7 +933,7 @@ class MainActivity : Activity(), UiListener {
 
     private fun refreshHome() {
         updateHomeSub()
-        if (tab == 0) reloadContacts() else if (tab == 1) reloadCalls()
+        if (tab == 0) reloadContacts() else if (tab == 1) reloadCalls() else if (tab == 2) reloadStatus()
     }
 
     // ----- chats tab -----
@@ -2004,6 +2017,255 @@ class MainActivity : Activity(), UiListener {
             .show()
     }
 
+    // ================= status =================
+
+    private class StatusRow(val peerId: String, val name: String, val ts: Long, val unseen: Boolean, val count: Int)
+
+    private var statusRows = ArrayList<StatusRow>()
+    private var statusAdapter: BaseAdapter? = null
+    private var statusView: View? = null
+    private var viewerList = ArrayList<Status>()
+    private var viewerIdx = 0
+    private val viewerNext = Runnable { nextStatus() }
+
+    private fun buildStatus(): View {
+        val f = FrameLayout(this)
+        val lv = ListView(this)
+        lv.divider = null
+        lv.dividerHeight = 0
+        statusAdapter = object : BaseAdapter() {
+            override fun getCount() = statusRows.size
+            override fun getItem(i: Int): Any = statusRows[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View = statusRow(statusRows[i], i == 0)
+        }
+        lv.adapter = statusAdapter
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val r = statusRows[pos]
+            if (pos == 0) {
+                if (r.count > 0) openStatusViewer(Hub.myId) else addStatusMenu()
+            } else {
+                openStatusViewer(r.peerId)
+            }
+        }
+        lv.setOnItemLongClickListener { _, _, pos, _ ->
+            if (pos == 0) addStatusMenu()
+            true
+        }
+        f.addView(lv, FrameLayout.LayoutParams(M, M))
+        val fab = label("+", 30f, Color.WHITE)
+        fab.gravity = Gravity.CENTER
+        fab.background = circle(teal)
+        fab.setOnClickListener { addStatusMenu() }
+        val flp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.END or Gravity.BOTTOM)
+        flp.setMargins(0, 0, dp(18), dp(18))
+        f.addView(fab, flp)
+        reloadStatus()
+        return f
+    }
+
+    private fun reloadStatus() {
+        Hub.purgeOldStatuses()
+        val mine = ArrayList<Status>()
+        val groups = LinkedHashMap<String, ArrayList<Status>>()
+        for (s in Hub.db.allStatuses()) {
+            if (s.mine) mine.add(s) else groups.getOrPut(s.peerId) { ArrayList() }.add(s)
+        }
+        val others = ArrayList<StatusRow>()
+        for ((peer, list) in groups) {
+            val c = Hub.db.contact(peer)
+            if (c != null && c.blocked) continue
+            others.add(StatusRow(peer, c?.name ?: "Unknown", list[list.size - 1].ts, list.any { !it.seen }, list.size))
+        }
+        others.sortByDescending { (if (it.unseen) (1L shl 60) else 0L) + it.ts }
+        val rows = ArrayList<StatusRow>()
+        rows.add(StatusRow(Hub.myId, "My status", if (mine.isEmpty()) 0L else mine[mine.size - 1].ts, false, mine.size))
+        rows.addAll(others)
+        statusRows = rows
+        statusAdapter?.notifyDataSetChanged()
+    }
+
+    private fun statusRow(r: StatusRow, mine: Boolean): View {
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.setBackgroundColor(surface)
+        val row = LinearLayout(this)
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(14), dp(10), dp(14), dp(10))
+        val ring = FrameLayout(this)
+        val rg = GradientDrawable()
+        rg.shape = GradientDrawable.OVAL
+        rg.setColor(Color.TRANSPARENT)
+        rg.setStroke(dp(3), if (r.unseen || (mine && r.count > 0)) teal else line)
+        ring.background = rg
+        ring.setPadding(dp(4), dp(4), dp(4), dp(4))
+        ring.addView(avatar(if (mine) Hub.myName else r.name, r.peerId, 46, false))
+        row.addView(ring)
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+        mid.setPadding(dp(12), 0, dp(8), 0)
+        mid.addView(label(r.name, 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        val sub = if (mine && r.count == 0) tr("Tap + to add a status")
+        else r.count.toString() + " " + tr("updates") + "  \u2022  " + fmtDay(r.ts)
+        mid.addView(label(sub, 13f, gray))
+        row.addView(mid, lp(0, W, 1f))
+        wrap.addView(row)
+        val div = View(this)
+        div.setBackgroundColor(line)
+        wrap.addView(div, lp(M, 1).apply { leftMargin = dp(80) })
+        return wrap
+    }
+
+    private fun addStatusMenu() {
+        val items = arrayOf(tr("Text status"), tr("Photo status"))
+        dlg().setItems(items) { _, which ->
+            if (which == 0) postTextStatusDialog() else pickImage(16)
+        }.show()
+    }
+
+    private fun postTextStatusDialog() {
+        val et = EditText(this)
+        et.hint = tr("Write your status")
+        et.setTextColor(ink)
+        et.setHintTextColor(gray)
+        et.minLines = 3
+        et.maxLines = 6
+        et.gravity = Gravity.TOP
+        dlg().setTitle(tr("Text status")).setView(et)
+            .setPositiveButton(tr("Post")) { _, _ ->
+                val t = et.text.toString().trim()
+                if (t.isNotEmpty()) {
+                    Hub.postTextStatus(t)
+                    toast("Status posted")
+                }
+            }
+            .setNegativeButton(tr("Cancel"), null)
+            .show()
+    }
+
+    private fun openStatusViewer(peer: String) {
+        Hub.purgeOldStatuses()
+        val list = Hub.db.statusesOf(peer)
+        if (list.isEmpty()) {
+            toast("No status to show")
+            return
+        }
+        viewerList = list
+        var start = 0
+        for (k in list.indices) {
+            if (!list[k].seen) {
+                start = k
+                break
+            }
+        }
+        viewerIdx = start
+        showStatusItem()
+    }
+
+    private fun showStatusItem() {
+        handler.removeCallbacks(viewerNext)
+        val s = viewerList[viewerIdx]
+        val old = statusView
+        if (old != null) frame.removeView(old)
+        val root = FrameLayout(this)
+        root.isClickable = true
+        root.setBackgroundColor(Color.BLACK)
+        if (s.kind == 1) {
+            val p = s.path
+            val bmp = if (p != null) decodeSampled(p, 1280) else null
+            if (bmp != null) {
+                val iv = ImageView(this)
+                iv.setImageBitmap(bmp)
+                iv.scaleType = ImageView.ScaleType.FIT_CENTER
+                root.addView(iv, FrameLayout.LayoutParams(M, M))
+            } else {
+                val t = label("Loading photo...", 16f, Color.WHITE)
+                t.gravity = Gravity.CENTER
+                root.addView(t, FrameLayout.LayoutParams(M, M))
+            }
+        } else {
+            root.setBackgroundColor(colorFor(s.id.toString()))
+            val t = label(s.body, 26f, Color.WHITE)
+            t.gravity = Gravity.CENTER
+            t.setTypeface(null, Typeface.BOLD)
+            t.setPadding(dp(28), dp(80), dp(28), dp(80))
+            root.addView(t, FrameLayout.LayoutParams(M, M))
+        }
+
+        // tap left third = previous, right two thirds = next
+        val zones = LinearLayout(this)
+        val left = View(this)
+        left.setOnClickListener { prevStatus() }
+        val right = View(this)
+        right.setOnClickListener { nextStatus() }
+        zones.addView(left, lp(0, M, 1f))
+        zones.addView(right, lp(0, M, 2f))
+        root.addView(zones, FrameLayout.LayoutParams(M, M))
+
+        val top = LinearLayout(this)
+        top.gravity = Gravity.CENTER_VERTICAL
+        top.setBackgroundColor(Color.parseColor("#66000000"))
+        top.setPadding(dp(12), dp(36), dp(12), dp(12))
+        val who = if (s.mine) Hub.myName else (Hub.db.contact(s.peerId)?.name ?: "Unknown")
+        top.addView(avatar(who, if (s.mine) Hub.myId else s.peerId, 36, false))
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(10), 0, dp(10), 0)
+        col.addView(label(if (s.mine) "My status" else who, 15f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) })
+        col.addView(label(fmtDay(s.ts), 12f, Color.parseColor("#E2E8F0")))
+        top.addView(col, lp(0, W, 1f))
+        top.addView(label((viewerIdx + 1).toString() + "/" + viewerList.size, 13f, Color.WHITE))
+        if (s.mine) {
+            val del = label("\uD83D\uDDD1", 20f, Color.WHITE)
+            del.setPadding(dp(14), 0, dp(6), 0)
+            del.setOnClickListener {
+                Hub.deleteMyStatus(s)
+                viewerList.removeAt(viewerIdx)
+                if (viewerList.isEmpty()) {
+                    closeStatus()
+                } else {
+                    if (viewerIdx >= viewerList.size) viewerIdx = viewerList.size - 1
+                    showStatusItem()
+                }
+            }
+            top.addView(del)
+        }
+        val close = label("\u2716", 20f, Color.WHITE)
+        close.setPadding(dp(14), 0, dp(4), 0)
+        close.setOnClickListener { closeStatus() }
+        top.addView(close)
+        root.addView(top, FrameLayout.LayoutParams(M, W, Gravity.TOP))
+
+        frame.addView(root, FrameLayout.LayoutParams(M, M))
+        statusView = root
+        if (!s.mine) Hub.db.markStatusSeen(s.id, 0)
+        handler.postDelayed(viewerNext, 5000)
+    }
+
+    private fun nextStatus() {
+        if (viewerIdx + 1 < viewerList.size) {
+            viewerIdx++
+            showStatusItem()
+        } else {
+            closeStatus()
+        }
+    }
+
+    private fun prevStatus() {
+        if (viewerIdx > 0) {
+            viewerIdx--
+            showStatusItem()
+        }
+    }
+
+    private fun closeStatus() {
+        handler.removeCallbacks(viewerNext)
+        val v = statusView
+        if (v != null) frame.removeView(v)
+        statusView = null
+        refreshHome()
+    }
+
     // ================= language / photo =================
 
     private fun chooseLanguage() {
@@ -2487,6 +2749,17 @@ object I18n {
         "new messages" to "نئے میسیج",
         "more" to "مزید",
         "chats with new messages" to "چیٹس میں نئے میسیج",
-        "Mark as read" to "پڑھا ہوا نشان لگائیں"
+        "Mark as read" to "پڑھا ہوا نشان لگائیں",
+        "Status" to "اسٹیٹس",
+        "My status" to "میرا اسٹیٹس",
+        "Tap + to add a status" to "اسٹیٹس لگانے کے لیے + دبائیں",
+        "updates" to "اپڈیٹس",
+        "Text status" to "متن والا اسٹیٹس",
+        "Photo status" to "تصویر والا اسٹیٹس",
+        "Write your status" to "اپنا اسٹیٹس لکھیں",
+        "Post" to "لگائیں",
+        "Status posted" to "اسٹیٹس لگ گیا",
+        "No status to show" to "دکھانے کے لیے کوئی اسٹیٹس نہیں",
+        "Loading photo..." to "تصویر آ رہی ہے..."
     )
 }
