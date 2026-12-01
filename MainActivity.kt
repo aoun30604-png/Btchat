@@ -134,6 +134,83 @@ class FileShareProvider : ContentProvider() {
     ) = 0
 }
 
+/** Line icons for the bottom bar: 0 chat, 1 call, 2 status, 3 person. */
+class TabIcon(ctx: Context, private val kind: Int) : View(ctx) {
+    var tint: Int = Color.GRAY
+        set(v) {
+            field = v
+            invalidate()
+        }
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    override fun onDraw(c: Canvas) {
+        val u = min(width, height) / 24f
+        p.reset()
+        p.isAntiAlias = true
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 2f * u
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        p.color = tint
+        c.save()
+        c.translate(width / 2f - 12f * u, height / 2f - 12f * u)
+        path.reset()
+        when (kind) {
+            0 -> {
+                path.moveTo(7f * u, 4f * u)
+                path.lineTo(17f * u, 4f * u)
+                path.quadTo(21f * u, 4f * u, 21f * u, 8f * u)
+                path.lineTo(21f * u, 13f * u)
+                path.quadTo(21f * u, 17f * u, 17f * u, 17f * u)
+                path.lineTo(11f * u, 17f * u)
+                path.lineTo(6f * u, 21f * u)
+                path.lineTo(6f * u, 17f * u)
+                path.quadTo(3f * u, 17f * u, 3f * u, 13f * u)
+                path.lineTo(3f * u, 8f * u)
+                path.quadTo(3f * u, 4f * u, 7f * u, 4f * u)
+                path.close()
+                c.drawPath(path, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(8f * u, 10.5f * u, 1.2f * u, p)
+                c.drawCircle(12f * u, 10.5f * u, 1.2f * u, p)
+                c.drawCircle(16f * u, 10.5f * u, 1.2f * u, p)
+            }
+            1 -> {
+                path.moveTo(5f * u, 4f * u)
+                path.lineTo(9f * u, 4f * u)
+                path.lineTo(11f * u, 9f * u)
+                path.lineTo(8.5f * u, 10.5f * u)
+                path.quadTo(10f * u, 14f * u, 13.5f * u, 15.5f * u)
+                path.lineTo(15f * u, 13f * u)
+                path.lineTo(20f * u, 15f * u)
+                path.lineTo(20f * u, 19f * u)
+                path.quadTo(20f * u, 21f * u, 18f * u, 21f * u)
+                path.quadTo(7f * u, 20f * u, 3f * u, 7f * u)
+                path.quadTo(3f * u, 4f * u, 5f * u, 4f * u)
+                path.close()
+                c.drawPath(path, p)
+            }
+            2 -> {
+                val r = RectF(3.5f * u, 3.5f * u, 20.5f * u, 20.5f * u)
+                c.drawArc(r, -80f, 100f, false, p)
+                c.drawArc(r, 40f, 100f, false, p)
+                c.drawArc(r, 160f, 100f, false, p)
+                p.style = Paint.Style.FILL
+                c.drawCircle(12f * u, 12f * u, 3.2f * u, p)
+            }
+            else -> {
+                c.drawCircle(12f * u, 8f * u, 4f * u, p)
+                path.moveTo(4f * u, 21f * u)
+                path.quadTo(4f * u, 14f * u, 12f * u, 14f * u)
+                path.quadTo(20f * u, 14f * u, 20f * u, 21f * u)
+                c.drawPath(path, p)
+            }
+        }
+        c.restore()
+    }
+}
+
 /** Opening animation: Bluetooth messages between two chats + a plane flying around the world. */
 class SplashView(ctx: Context) : View(ctx) {
     private var t = 0f
@@ -378,6 +455,9 @@ class MainActivity : Activity(), UiListener {
     private var homeSub: TextView? = null
     private val tabIcons = ArrayList<TextView>()
     private val tabTexts = ArrayList<TextView>()
+    private val tabPills = ArrayList<FrameLayout>()
+    private val tabIconViews = ArrayList<TabIcon>()
+    private var chatsBadge: TextView? = null
     private var contactList = ArrayList<Contact>()
     private val lastMsgs = HashMap<String, Msg>()
     private val unreads = HashMap<String, Int>()
@@ -420,6 +500,70 @@ class MainActivity : Activity(), UiListener {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
+    private fun updateBadge() {
+        val b = chatsBadge ?: return
+        var n = 0
+        for (c in Hub.db.contacts()) n += Hub.db.unreadCount(c.peerId)
+        if (n > 0) {
+            b.text = if (n > 99) "99+" else n.toString()
+            b.visibility = View.VISIBLE
+        } else {
+            b.visibility = View.GONE
+        }
+    }
+
+    private fun fadeIn(v: View) {
+        v.alpha = 0f
+        v.translationY = dp(8).toFloat()
+        v.animate().alpha(1f).translationY(0f).setDuration(200).start()
+    }
+
+    private fun popIn(v: View) {
+        v.scaleX = 0f
+        v.scaleY = 0f
+        v.animate().scaleX(1f).scaleY(1f).setStartDelay(150).setDuration(260)
+            .setInterpolator(android.view.animation.OvershootInterpolator()).start()
+    }
+
+    private fun rippleColor(): Int = if (dark) Color.parseColor("#33FFFFFF") else Color.parseColor("#1F000000")
+
+    private fun rippleRow(color: Int): android.graphics.drawable.Drawable =
+        android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(rippleColor()),
+            android.graphics.drawable.ColorDrawable(color), null
+        )
+
+    private fun rippleRounded(color: Int, r: Int): android.graphics.drawable.Drawable =
+        android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(rippleColor()), rounded(color, r), rounded(Color.WHITE, r)
+        )
+
+    private fun dayNum(ts: Long): Int {
+        val c = java.util.Calendar.getInstance()
+        c.timeInMillis = ts
+        return c.get(java.util.Calendar.YEAR) * 1000 + c.get(java.util.Calendar.DAY_OF_YEAR)
+    }
+
+    private fun dayLabel(ts: Long): String {
+        val d = dayNum(ts)
+        if (d == dayNum(System.currentTimeMillis())) return tr("Today")
+        val y = java.util.Calendar.getInstance()
+        y.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        if (d == dayNum(y.timeInMillis)) return tr("Yesterday")
+        return java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(ts))
+    }
+
+    private fun bubbleShape(mine: Boolean, color: Int, grouped: Boolean): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(color)
+        val big = dp(18).toFloat()
+        val tail = if (grouped) big else dp(4).toFloat()
+        val tailRight = if (Hub.lang() == "ur") !mine else mine
+        g.cornerRadii = if (tailRight) floatArrayOf(big, big, tail, tail, big, big, big, big)
+        else floatArrayOf(tail, tail, big, big, big, big, big, big)
+        return g
+    }
+
     private fun tr(s: String): String = Hub.tr(s)
 
     private fun toast(t: String) = Toast.makeText(this, tr(t), Toast.LENGTH_LONG).show()
@@ -451,7 +595,7 @@ class MainActivity : Activity(), UiListener {
         isAllCaps = false
         textSize = 15f
         setTextColor(fg)
-        background = rounded(bg, 12)
+        background = rippleRounded(bg, 12)
         stateListAnimator = null
         setPadding(dp(14), dp(10), dp(14), dp(10))
         setOnClickListener { click() }
@@ -844,6 +988,7 @@ class MainActivity : Activity(), UiListener {
     private fun setScreen(v: View) {
         body.removeAllViews()
         body.addView(v, FrameLayout.LayoutParams(M, M))
+        fadeIn(v)
     }
 
     private fun simpleHeader(title: String, onBack: () -> Unit): View {
@@ -870,8 +1015,12 @@ class MainActivity : Activity(), UiListener {
 
         val header = LinearLayout(this)
         header.orientation = LinearLayout.VERTICAL
-        header.setBackgroundColor(teal)
-        header.setPadding(dp(18), dp(14), dp(18), dp(14))
+        val hg = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(teal, tealDark))
+        val hr = dp(22).toFloat()
+        hg.cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, hr, hr, hr, hr)
+        header.background = hg
+        header.setPadding(dp(18), dp(16), dp(18), dp(20))
+        header.elevation = dp(4).toFloat()
         header.addView(label("BT Chat", 24f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) })
         val sub = label("", 13f, tealLight)
         homeSub = sub
@@ -884,21 +1033,39 @@ class MainActivity : Activity(), UiListener {
 
         val bar = LinearLayout(this)
         bar.setBackgroundColor(surface)
+        bar.elevation = dp(10).toFloat()
+        bar.setPadding(dp(4), dp(6), dp(4), dp(6))
         tabIcons.clear()
         tabTexts.clear()
-        val icons = arrayOf("\uD83D\uDCAC", "\uD83D\uDCDE", "\u25CE", "\uD83D\uDC64")
+        tabPills.clear()
+        tabIconViews.clear()
         val names = arrayOf("Chats", "Calls", "Status", "Me")
         for (i in 0..3) {
             val item = LinearLayout(this)
             item.orientation = LinearLayout.VERTICAL
-            item.gravity = Gravity.CENTER
-            item.setPadding(0, dp(8), 0, dp(8))
-            val ic = label(icons[i], 20f, gray)
+            item.gravity = Gravity.CENTER_HORIZONTAL
+            val pill = FrameLayout(this)
+            val icon = TabIcon(this, i)
+            pill.addView(icon, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+            if (i == 0) {
+                val badge = label("", 10f, Color.WHITE)
+                badge.gravity = Gravity.CENTER
+                badge.background = rounded(red, 8)
+                badge.setPadding(dp(5), 0, dp(5), 0)
+                badge.visibility = View.GONE
+                chatsBadge = badge
+                val blp = FrameLayout.LayoutParams(W, dp(16), Gravity.TOP or Gravity.END)
+                blp.setMargins(0, 0, dp(8), 0)
+                pill.addView(badge, blp)
+            }
+            item.addView(pill, lp(dp(60), dp(32)).apply { gravity = Gravity.CENTER_HORIZONTAL })
             val tx = label(names[i], 11f, gray)
-            tabIcons.add(ic)
+            tx.gravity = Gravity.CENTER
+            tx.setPadding(0, dp(2), 0, 0)
+            item.addView(tx, lp(W, W).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            tabPills.add(pill)
+            tabIconViews.add(icon)
             tabTexts.add(tx)
-            item.addView(ic)
-            item.addView(tx)
             item.setOnClickListener {
                 tab = i
                 showTab()
@@ -914,8 +1081,11 @@ class MainActivity : Activity(), UiListener {
         val c = tabContent ?: return
         c.removeAllViews()
         for (i in 0..3) {
-            tabTexts[i].setTextColor(if (i == tab) teal else gray)
-            tabTexts[i].setTypeface(null, if (i == tab) Typeface.BOLD else Typeface.NORMAL)
+            val sel = i == tab
+            tabTexts[i].setTextColor(if (sel) teal else gray)
+            tabTexts[i].setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
+            tabIconViews[i].tint = if (sel) (if (dark) Color.parseColor("#99F6E4") else tealDark) else gray
+            tabPills[i].background = if (sel) rounded(btnBg, 16) else null
         }
         when (tab) {
             0 -> c.addView(buildChats(), FrameLayout.LayoutParams(M, M))
@@ -923,6 +1093,8 @@ class MainActivity : Activity(), UiListener {
             2 -> c.addView(buildStatus(), FrameLayout.LayoutParams(M, M))
             else -> c.addView(buildMe(), FrameLayout.LayoutParams(M, M))
         }
+        if (c.childCount > 0) fadeIn(c.getChildAt(0))
+        updateBadge()
         updateHomeSub()
     }
 
@@ -933,6 +1105,7 @@ class MainActivity : Activity(), UiListener {
 
     private fun refreshHome() {
         updateHomeSub()
+        updateBadge()
         if (tab == 0) reloadContacts() else if (tab == 1) reloadCalls() else if (tab == 2) reloadStatus()
     }
 
@@ -964,6 +1137,7 @@ class MainActivity : Activity(), UiListener {
         fab.gravity = Gravity.CENTER
         fab.background = circle(teal)
         fab.setOnClickListener { showAdd() }
+        popIn(fab)
         val flp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.END or Gravity.BOTTOM)
         flp.setMargins(0, 0, dp(18), dp(18))
         f.addView(fab, flp)
@@ -995,7 +1169,7 @@ class MainActivity : Activity(), UiListener {
         val unread = unreads[c.peerId] ?: 0
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
-        wrap.setBackgroundColor(surface)
+        wrap.background = rippleRow(surface)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -1119,7 +1293,7 @@ class MainActivity : Activity(), UiListener {
     private fun callRow(c: CallLog): View {
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
-        wrap.setBackgroundColor(surface)
+        wrap.background = rippleRow(surface)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -1301,7 +1475,7 @@ class MainActivity : Activity(), UiListener {
                 val nm = d.name ?: d.address
                 val r = LinearLayout(this@MainActivity)
                 r.gravity = Gravity.CENTER_VERTICAL
-                r.setBackgroundColor(surface)
+                r.background = rippleRow(surface)
                 r.setPadding(dp(14), dp(12), dp(14), dp(12))
                 r.addView(avatar(nm, d.address, 44, false))
                 val col = LinearLayout(this@MainActivity)
@@ -1427,7 +1601,8 @@ class MainActivity : Activity(), UiListener {
             override fun getCount() = chatMsgs.size
             override fun getItem(i: Int): Any = chatMsgs[i]
             override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, p: ViewGroup?): View = bubbleRow(chatMsgs[i])
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View =
+                bubbleRow(chatMsgs[i], if (i > 0) chatMsgs[i - 1] else null)
         }
         val lv = ListView(this)
         lv.divider = null
@@ -1659,14 +1834,34 @@ class MainActivity : Activity(), UiListener {
         return null
     }
 
-    private fun bubbleRow(m: Msg): View {
+    private fun bubbleRow(m: Msg, prev: Msg?): View {
+        val newDay = prev == null || dayNum(prev.ts) != dayNum(m.ts)
+        val grouped = prev != null && !newDay && prev.mine == m.mine
+        val core = bubbleRowCore(m, grouped)
+        if (!newDay) return core
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        val chip = label(dayLabel(m.ts), 12f, gray)
+        chip.gravity = Gravity.CENTER
+        chip.background = rounded(surface, 12)
+        chip.setPadding(dp(12), dp(4), dp(12), dp(4))
+        box.addView(chip, lp(W, W).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(10)
+            bottomMargin = dp(6)
+        })
+        box.addView(core, lp(M, W))
+        return box
+    }
+
+    private fun bubbleRowCore(m: Msg, grouped: Boolean): View {
         val row = LinearLayout(this)
-        row.setPadding(dp(10), dp(3), dp(10), dp(3))
+        row.setPadding(dp(10), if (grouped) dp(1) else dp(5), dp(10), dp(1))
         row.gravity = if (m.mine) Gravity.END else Gravity.START
         val fg = if (m.mine) Color.WHITE else ink
         val bubble = LinearLayout(this)
         bubble.orientation = LinearLayout.VERTICAL
-        bubble.background = rounded(if (m.mine) teal else surface, 16)
+        bubble.background = bubbleShape(m.mine, if (m.mine) teal else surface, grouped)
         bubble.setPadding(dp(12), dp(8), dp(12), dp(6))
         if (m.replyId != 0L && m.replyText.isNotEmpty()) {
             val q = label(m.replyText, 12f, if (m.mine) tealLight else gray)
@@ -1993,6 +2188,8 @@ class MainActivity : Activity(), UiListener {
         v.addView(col, FrameLayout.LayoutParams(M, M))
         frame.addView(v, FrameLayout.LayoutParams(M, M))
         callView = v
+        v.alpha = 0f
+        v.animate().alpha(1f).setDuration(250).start()
 
         allowOverLock(true)
         if (st == 3) {
@@ -2057,6 +2254,7 @@ class MainActivity : Activity(), UiListener {
         fab.gravity = Gravity.CENTER
         fab.background = circle(teal)
         fab.setOnClickListener { addStatusMenu() }
+        popIn(fab)
         val flp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.END or Gravity.BOTTOM)
         flp.setMargins(0, 0, dp(18), dp(18))
         f.addView(fab, flp)
@@ -2088,7 +2286,7 @@ class MainActivity : Activity(), UiListener {
     private fun statusRow(r: StatusRow, mine: Boolean): View {
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
-        wrap.setBackgroundColor(surface)
+        wrap.background = rippleRow(surface)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -2760,6 +2958,8 @@ object I18n {
         "Post" to "لگائیں",
         "Status posted" to "اسٹیٹس لگ گیا",
         "No status to show" to "دکھانے کے لیے کوئی اسٹیٹس نہیں",
-        "Loading photo..." to "تصویر آ رہی ہے..."
+        "Loading photo..." to "تصویر آ رہی ہے...",
+        "Today" to "آج",
+        "Yesterday" to "کل"
     )
 }
