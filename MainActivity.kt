@@ -211,6 +211,91 @@ class TabIcon(ctx: Context, private val kind: Int) : View(ctx) {
     }
 }
 
+/** Drawn icons for round buttons: 0 phone, 1 hang up, 2 microphone, 3 speaker, 4 paperclip, 5 send. */
+class GlyphView(ctx: Context, var kind: Int) : View(ctx) {
+    var tint: Int = Color.WHITE
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    override fun onDraw(c: Canvas) {
+        val u = min(width, height) / 24f
+        p.reset()
+        p.isAntiAlias = true
+        p.color = tint
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        c.save()
+        c.translate(width / 2f - 12f * u, height / 2f - 12f * u)
+        path.reset()
+        when (kind) {
+            0, 1 -> {
+                if (kind == 1) c.rotate(135f, 12f * u, 12f * u)
+                p.style = Paint.Style.FILL
+                path.moveTo(5f * u, 4f * u)
+                path.lineTo(9f * u, 4f * u)
+                path.lineTo(11f * u, 9f * u)
+                path.lineTo(8.5f * u, 10.5f * u)
+                path.quadTo(10f * u, 14f * u, 13.5f * u, 15.5f * u)
+                path.lineTo(15f * u, 13f * u)
+                path.lineTo(20f * u, 15f * u)
+                path.lineTo(20f * u, 19f * u)
+                path.quadTo(20f * u, 21f * u, 18f * u, 21f * u)
+                path.quadTo(7f * u, 20f * u, 3f * u, 7f * u)
+                path.quadTo(3f * u, 4f * u, 5f * u, 4f * u)
+                path.close()
+                c.drawPath(path, p)
+            }
+            2 -> {
+                p.style = Paint.Style.FILL
+                c.drawRoundRect(RectF(9f * u, 2f * u, 15f * u, 14f * u), 3f * u, 3f * u, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f * u
+                c.drawArc(RectF(5f * u, 6f * u, 19f * u, 19f * u), 0f, 180f, false, p)
+                c.drawLine(12f * u, 19f * u, 12f * u, 22f * u, p)
+                c.drawLine(8f * u, 22f * u, 16f * u, 22f * u, p)
+            }
+            3 -> {
+                p.style = Paint.Style.FILL
+                path.moveTo(3f * u, 9f * u)
+                path.lineTo(8f * u, 9f * u)
+                path.lineTo(13f * u, 4f * u)
+                path.lineTo(13f * u, 20f * u)
+                path.lineTo(8f * u, 15f * u)
+                path.lineTo(3f * u, 15f * u)
+                path.close()
+                c.drawPath(path, p)
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f * u
+                c.drawArc(RectF(10f * u, 8f * u, 18f * u, 16f * u), -50f, 100f, false, p)
+                c.drawArc(RectF(8f * u, 5f * u, 21f * u, 19f * u), -50f, 100f, false, p)
+            }
+            4 -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f * u
+                path.moveTo(16f * u, 7f * u)
+                path.lineTo(8.5f * u, 14.5f * u)
+                path.quadTo(7f * u, 17f * u, 9.5f * u, 18.5f * u)
+                path.quadTo(11.5f * u, 19.5f * u, 13f * u, 18f * u)
+                path.lineTo(19f * u, 11.5f * u)
+                path.quadTo(21.5f * u, 8f * u, 18.5f * u, 5.5f * u)
+                path.quadTo(15.5f * u, 3.5f * u, 12.5f * u, 6.5f * u)
+                path.lineTo(6f * u, 13.5f * u)
+                c.drawPath(path, p)
+            }
+            else -> {
+                p.style = Paint.Style.FILL
+                path.moveTo(3f * u, 3f * u)
+                path.lineTo(21f * u, 12f * u)
+                path.lineTo(3f * u, 21f * u)
+                path.lineTo(6f * u, 12f * u)
+                path.close()
+                c.drawPath(path, p)
+            }
+        }
+        c.restore()
+    }
+}
+
 /** Opening animation: Bluetooth messages between two chats + a plane flying around the world. */
 class SplashView(ctx: Context) : View(ctx) {
     private var t = 0f
@@ -231,7 +316,7 @@ class SplashView(ctx: Context) : View(ctx) {
 
     fun start(onEnd: () -> Unit) {
         val a = ValueAnimator.ofFloat(0f, 1f)
-        a.duration = 4200
+        a.duration = 4800
         a.interpolator = LinearInterpolator()
         a.addUpdateListener {
             t = it.animatedValue as Float
@@ -285,6 +370,16 @@ class SplashView(ctx: Context) : View(ctx) {
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
 
+        // twinkling stars
+        for (k in 0 until 36) {
+            val sx = ((k * 7919) % 1000) / 1000f * w
+            val sy = ((k * 104729) % 1000) / 1000f * h * 0.62f
+            val tw = 0.5f + 0.5f * sin(t * 12.566f + k)
+            p.style = Paint.Style.FILL
+            p.color = Color.argb((40 + 120 * tw).toInt(), 255, 255, 255)
+            c.drawCircle(sx, sy, (0.8f + (k % 3) * 0.6f) * d, p)
+        }
+
         val cx = w / 2f
         val cy = h * 0.30f
         val r = min(w, h) * 0.17f
@@ -313,6 +408,13 @@ class SplashView(ctx: Context) : View(ctx) {
 
         p.style = Paint.Style.FILL
         p.shader = RadialGradient(
+            cx, cy, r * 2.2f,
+            intArrayOf(Color.argb(110, 94, 234, 212), Color.argb(0, 94, 234, 212)), null, Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, r * 2.2f, p)
+        p.shader = null
+        p.style = Paint.Style.FILL
+        p.shader = RadialGradient(
             cx - r * 0.35f, cy - r * 0.35f, r * 1.5f,
             intArrayOf(Color.parseColor("#5EEAD4"), Color.parseColor("#0D9488"), Color.parseColor("#134E4A")),
             null, Shader.TileMode.CLAMP
@@ -338,13 +440,25 @@ class SplashView(ctx: Context) : View(ctx) {
 
         if (front) drawPlane(c, ox(th), oy(th), heading, r * 0.28f, 255)
 
+        // fading trail behind the plane
+        for (j in 1..16) {
+            val aj = th - j * 0.07f
+            p.style = Paint.Style.FILL
+            p.color = Color.argb(((1f - j / 17f) * 150f).toInt(), 255, 255, 255)
+            c.drawCircle(ox(aj), oy(aj), (3.2f - j * 0.15f).coerceAtLeast(0.6f) * d, p)
+        }
+
         val ta = ((t - 0.2f) / 0.2f).coerceIn(0f, 1f)
         p.style = Paint.Style.FILL
         p.textAlign = Paint.Align.CENTER
         p.typeface = Typeface.DEFAULT_BOLD
         p.textSize = 34f * d
         p.color = Color.argb((255 * ta).toInt(), 255, 255, 255)
+        c.save()
+        val sc = 0.85f + 0.15f * ta
+        c.scale(sc, sc, cx, h * 0.57f)
         c.drawText("BT Chat", cx, h * 0.57f, p)
+        c.restore()
         p.typeface = Typeface.DEFAULT
         p.textSize = 14f * d
         p.color = Color.argb((200 * ta).toInt(), 204, 251, 241)
@@ -414,6 +528,23 @@ class SplashView(ctx: Context) : View(ctx) {
         val u2 = (t * 5f + 0.5f) % 1f
         packet(c, lerp(lx + bw, rxp, u1), y0 - bh * 0.72f, u1, d)
         packet(c, lerp(rxp, lx + bw, u2), y0 + bh * 0.72f, u2, d)
+
+        // typing dots in the right chat
+        for (k in 0..2) {
+            val bounce = sin(t * 18.85f - k * 0.9f).coerceAtLeast(0f)
+            p.style = Paint.Style.FILL
+            p.color = Color.argb(220, 15, 118, 110)
+            c.drawCircle(rxp + bw * 0.5f + (k - 1) * 9f * d, y0 + bh * 0.28f - bounce * 4f * d, 2.4f * d, p)
+        }
+
+        // loading bar
+        val barW = w * 0.36f
+        val barY = h * 0.90f
+        p.style = Paint.Style.FILL
+        p.color = Color.argb(60, 255, 255, 255)
+        c.drawRoundRect(RectF(cx - barW / 2f, barY, cx + barW / 2f, barY + 4f * d), 2f * d, 2f * d, p)
+        p.color = Color.parseColor("#5EEAD4")
+        c.drawRoundRect(RectF(cx - barW / 2f, barY, cx - barW / 2f + barW * t, barY + 4f * d), 2f * d, 2f * d, p)
     }
 }
 
@@ -562,6 +693,16 @@ class MainActivity : Activity(), UiListener {
         g.cornerRadii = if (tailRight) floatArrayOf(big, big, tail, tail, big, big, big, big)
         else floatArrayOf(tail, tail, big, big, big, big, big, big)
         return g
+    }
+
+    private fun iconBtn(kind: Int, bg: Int, tint: Int, click: () -> Unit): FrameLayout {
+        val f = FrameLayout(this)
+        f.background = circle(bg)
+        val g = GlyphView(this, kind)
+        g.tint = tint
+        f.addView(g, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        f.setOnClickListener { click() }
+        return f
     }
 
     private fun tr(s: String): String = Hub.tr(s)
@@ -786,6 +927,81 @@ class MainActivity : Activity(), UiListener {
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     private var pendingCore = false
+    private var scanAfter: (() -> Unit)? = null
+    private var reqBar: LinearLayout? = null
+
+    private fun locationOn(): Boolean {
+        if (Build.VERSION.SDK_INT >= 31) return true
+        val lm = getSystemService(LOCATION_SERVICE) as android.location.LocationManager
+        return try {
+            lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) ||
+                lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)
+        } catch (e: Exception) {
+            true
+        }
+    }
+
+    private fun afterLocationCheck(onOk: () -> Unit) {
+        if (locationOn()) {
+            onOk()
+            return
+        }
+        explain(
+            "Turn on Location",
+            "Android needs Location switched on to find nearby Bluetooth phones on this version. BT Chat does not use your location.",
+            "Open settings",
+            { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+            { }
+        )
+    }
+
+    private fun ensureScanPermission(onOk: () -> Unit) {
+        if (Hub.hasScanPerm()) {
+            afterLocationCheck(onOk)
+            return
+        }
+        val perm = if (Build.VERSION.SDK_INT >= 31) Manifest.permission.BLUETOOTH_SCAN else Manifest.permission.ACCESS_FINE_LOCATION
+        val why = if (Build.VERSION.SDK_INT >= 31)
+            "To find nearby phones, Android needs your permission for Nearby devices."
+        else
+            "To find nearby phones, Android needs the Location permission. BT Chat does not use your location."
+        explain("Find nearby users", why, "Allow", {
+            scanAfter = onOk
+            requestPermissions(arrayOf(perm), 3)
+        }, { })
+    }
+
+    private fun scanNearby(status: TextView) {
+        ensureScanPermission {
+            status.text = tr("Looking for nearby phones...")
+            Thread {
+                val list = Hub.scanOnce()
+                runOnUiThread {
+                    if (list.isEmpty()) {
+                        status.text = tr("No new phones found nearby. Make sure BT Chat is open on the other phone.")
+                    } else {
+                        status.text = ""
+                        val names = list.map { it.name ?: it.address }.toTypedArray()
+                        dlg().setTitle(tr("Nearby phones")).setItems(names) { _, which ->
+                            val d = list[which]
+                            status.text = tr("Connecting to") + " " + (d.name ?: d.address) + "..."
+                            Thread {
+                                val ok = Hub.dial(d, true)
+                                runOnUiThread {
+                                    if (ok) {
+                                        toast("Connected")
+                                        showHome()
+                                    } else {
+                                        status.text = tr("Could not connect. Open BT Chat on that phone and try again.")
+                                    }
+                                }
+                            }.start()
+                        }.show()
+                    }
+                }
+            }.start()
+        }
+    }
 
     private fun notifEnabled(): Boolean =
         (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).areNotificationsEnabled()
@@ -846,6 +1062,12 @@ class MainActivity : Activity(), UiListener {
     override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
         if (c == 2) {
             askCorePermissions()
+            return
+        }
+        if (c == 3) {
+            val f = scanAfter
+            scanAfter = null
+            if (Hub.hasScanPerm() && f != null) afterLocationCheck(f) else toast("Permission was not granted.")
             return
         }
         if (!hasBtPerm()) {
@@ -924,6 +1146,10 @@ class MainActivity : Activity(), UiListener {
                     Hub.postImageStatus(u)
                     toast("Status posted")
                 }
+            }
+            15 -> {
+                val u = data?.data
+                if (u != null) restoreBackupUi(u)
             }
         }
     }
@@ -1179,7 +1405,7 @@ class MainActivity : Activity(), UiListener {
         mid.setPadding(dp(12), 0, dp(8), 0)
         val nm = label(
             (if (c.pinned) "\uD83D\uDCCC " else "") + c.name + (if (c.muted) " \uD83D\uDD07" else "") +
-                (if (c.blocked) " (" + tr("blocked") + ")" else ""), 16f, ink
+                (if (c.blocked) " (" + tr("blocked") + ")" else "") + (if (c.req) " (" + tr("new") + ")" else ""), 16f, ink
         )
         nm.setTypeface(null, Typeface.BOLD)
         nm.maxLines = 1
@@ -1395,6 +1621,30 @@ class MainActivity : Activity(), UiListener {
         }
         dr.addView(ds)
         gen.addView(dr)
+        val nr = LinearLayout(this)
+        nr.gravity = Gravity.CENTER_VERTICAL
+        nr.setPadding(0, dp(10), 0, dp(2))
+        nr.addView(label("Auto-connect to nearby users", 15f, ink), lp(0, W, 1f))
+        val ns = Switch(this)
+        ns.isChecked = Hub.flag("nearby", false)
+        ns.setOnCheckedChangeListener { _, on ->
+            if (!on) {
+                Hub.setFlag("nearby", false)
+            } else if (Hub.hasScanPerm()) {
+                Hub.setFlag("nearby", true)
+            } else {
+                ns.isChecked = false
+                ensureScanPermission {
+                    Hub.setFlag("nearby", true)
+                    showTab()
+                }
+            }
+        }
+        nr.addView(ns)
+        gen.addView(nr)
+        gen.addView(label("Finds phones around you that have BT Chat and connects without pairing. New people appear as requests that you can accept or block.", 12f, gray).apply {
+            setPadding(0, dp(2), 0, 0)
+        })
         col.addView(gen, lp(M, W).apply { topMargin = dp(14) })
 
         val snd = LinearLayout(this)
@@ -1430,6 +1680,16 @@ class MainActivity : Activity(), UiListener {
             setPadding(0, dp(8), 0, 0)
         })
         col.addView(bgc, lp(M, W).apply { topMargin = dp(14) })
+
+        val bk = LinearLayout(this)
+        bk.orientation = LinearLayout.VERTICAL
+        bk.background = rounded(surface, 16)
+        bk.setPadding(dp(16), dp(12), dp(16), dp(12))
+        bk.addView(label("Backup and sharing", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        bk.addView(btn("Back up chats", btnBg, btnFg) { exportBackupUi() }, lp(M, W).apply { topMargin = dp(8) })
+        bk.addView(btn("Restore from backup", btnBg, btnFg) { pickZip(15) }, lp(M, W).apply { topMargin = dp(6) })
+        bk.addView(btn("Share this app", btnBg, btnFg) { shareApp() }, lp(M, W).apply { topMargin = dp(6) })
+        col.addView(bk, lp(M, W).apply { topMargin = dp(14) })
 
         val about = LinearLayout(this)
         about.orientation = LinearLayout.VERTICAL
@@ -1509,6 +1769,8 @@ class MainActivity : Activity(), UiListener {
             }, lp(M, W))
         }
         root.addView(status, lp(M, W))
+        root.addView(btn("Scan for nearby users", teal, Color.WHITE) { scanNearby(status) },
+            lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), 0) })
         root.addView(btn("Pair a new phone (Bluetooth settings)", btnBg, btnFg) {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         }, lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), dp(14)) })
@@ -1553,10 +1815,7 @@ class MainActivity : Activity(), UiListener {
         chatStatus = st
         col.addView(st)
         header.addView(col, lp(0, W, 1f))
-        val callB = label("\uD83D\uDCDE", 22f, Color.WHITE)
-        callB.gravity = Gravity.CENTER
-        callB.background = circle(green)
-        callB.setOnClickListener { startCall(peer) }
+        val callB = iconBtn(0, green, Color.WHITE) { startCall(peer) }
         header.addView(callB, lp(dp(42), dp(42)).apply { rightMargin = dp(8) })
         val menuB = label("\u22EE", 24f, Color.WHITE)
         menuB.gravity = Gravity.CENTER
@@ -1596,6 +1855,24 @@ class MainActivity : Activity(), UiListener {
         sb.addView(sx)
         searchBar = sb
         root.addView(sb, lp(M, W))
+
+        val qb = LinearLayout(this)
+        qb.setBackgroundColor(Color.parseColor("#FEF3C7"))
+        qb.gravity = Gravity.CENTER_VERTICAL
+        qb.setPadding(dp(12), dp(8), dp(12), dp(8))
+        qb.visibility = View.GONE
+        qb.addView(label("This person found you nearby. Do you want to chat with them?", 13f, Color.parseColor("#92400E")), lp(0, W, 1f))
+        qb.addView(btn("Accept", teal, Color.WHITE) {
+            Hub.setReq(peer, false)
+            reloadChat()
+        }, lp(W, W).apply { leftMargin = dp(8) })
+        qb.addView(btn("Block", red, Color.WHITE) {
+            Hub.setContactFlag(peer, "blocked", true)
+            Hub.setReq(peer, false)
+            reloadChat()
+        }, lp(W, W).apply { leftMargin = dp(8) })
+        reqBar = qb
+        root.addView(qb, lp(M, W))
 
         chatAdapter = object : BaseAdapter() {
             override fun getCount() = chatMsgs.size
@@ -1647,10 +1924,7 @@ class MainActivity : Activity(), UiListener {
         bar.setBackgroundColor(surface)
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(10), dp(8), dp(10), dp(8))
-        val attach = label("\uD83D\uDCCE", 22f, ink)
-        attach.gravity = Gravity.CENTER
-        attach.background = circle(pageBg)
-        attach.setOnClickListener { showAttachMenu() }
+        val attach = iconBtn(4, pageBg, ink) { showAttachMenu() }
         bar.addView(attach, lp(dp(46), dp(46)).apply { rightMargin = dp(8) })
         val input = EditText(this)
         input.hint = tr("Type a message")
@@ -1670,16 +1944,18 @@ class MainActivity : Activity(), UiListener {
         }
         chatInput = input
         bar.addView(input, lp(0, W, 1f))
-        val action = label("\uD83C\uDFA4", 22f, Color.WHITE)
-        action.gravity = Gravity.CENTER
+        val actionGlyph = GlyphView(this, 2)
+        val action = FrameLayout(this)
         action.background = circle(teal)
+        action.addView(actionGlyph, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         action.setOnClickListener {
             if (input.text.toString().trim().isEmpty()) startRecording() else sendMsg()
         }
         input.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 val txt = s.toString().trim()
-                action.text = if (txt.isEmpty()) "\uD83C\uDFA4" else "\u27A4"
+                actionGlyph.kind = if (txt.isEmpty()) 2 else 5
+                actionGlyph.invalidate()
                 if (txt.isNotEmpty()) Hub.sendTyping(chatPeer)
             }
 
@@ -1789,6 +2065,7 @@ class MainActivity : Activity(), UiListener {
         }
         chatAdapter?.notifyDataSetChanged()
         updateChatStatus()
+        reqBar?.visibility = if (Hub.db.contact(chatPeer)?.req == true) View.VISIBLE else View.GONE
         if (resumed) Hub.markRead(chatPeer)
     }
 
@@ -1943,7 +2220,7 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun showAttachMenu() {
-        val items = arrayOf(tr("Take photo"), tr("Record video"), tr("Photo from gallery"), tr("Video from gallery"), tr("File"))
+        val items = arrayOf(tr("Take photo"), tr("Record video"), tr("Photo from gallery"), tr("Video from gallery"), tr("File"), tr("This app (APK)"))
         dlg()
             .setTitle(tr("Send"))
             .setItems(items) { _, which ->
@@ -1952,7 +2229,8 @@ class MainActivity : Activity(), UiListener {
                     1 -> capture(true)
                     2 -> pick("image/*")
                     3 -> pick("video/*")
-                    else -> pick("*/*")
+                    4 -> pick("*/*")
+                    else -> sendAppToContact()
                 }
             }
             .show()
@@ -2055,13 +2333,15 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
-    private fun callAction(icon: String, caption: String, bg: Int, fg: Int, click: () -> Unit): View {
+    private fun callAction(kind: Int, caption: String, bg: Int, fg: Int, click: () -> Unit): View {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.gravity = Gravity.CENTER_HORIZONTAL
-        val b = label(icon, 26f, fg)
-        b.gravity = Gravity.CENTER
+        val b = FrameLayout(this)
         b.background = circle(bg)
+        val gl = GlyphView(this, kind)
+        gl.tint = fg
+        b.addView(gl, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
         b.setOnClickListener { click() }
         col.addView(b, lp(dp(68), dp(68)))
         col.addView(label(caption, 13f, Color.WHITE).apply { setPadding(0, dp(8), 0, 0) })
@@ -2165,24 +2445,24 @@ class MainActivity : Activity(), UiListener {
         controls.setPadding(dp(20), 0, dp(20), dp(56))
         val dim = Color.parseColor("#33FFFFFF")
         if (st == 2) {
-            controls.addView(callAction("\u2716", "Decline", red, Color.WHITE) { Hub.hangup() })
+            controls.addView(callAction(1, "Decline", red, Color.WHITE) { Hub.hangup() })
             controls.addView(View(this), lp(dp(70), dp(1)))
-            controls.addView(callAction("\uD83D\uDCDE", "Accept", green, Color.WHITE) { Hub.acceptCall() })
+            controls.addView(callAction(0, "Accept", green, Color.WHITE) { Hub.acceptCall() })
         } else {
-            controls.addView(callAction("\uD83C\uDFA4", if (muted) "Muted" else "Mute", if (muted) Color.WHITE else dim, if (muted) ink else Color.WHITE) {
+            controls.addView(callAction(2, if (muted) "Muted" else "Mute", if (muted) Color.WHITE else dim, if (muted) ink else Color.WHITE) {
                 muted = Hub.toggleMute()
                 lastCallState = -1
                 renderCall()
             })
             controls.addView(View(this), lp(dp(28), dp(1)))
-            controls.addView(callAction("\uD83D\uDD0A", if (speakerOn) "Speaker on" else "Speaker", if (speakerOn) Color.WHITE else dim, if (speakerOn) ink else Color.WHITE) {
+            controls.addView(callAction(3, if (speakerOn) "Speaker on" else "Speaker", if (speakerOn) Color.WHITE else dim, if (speakerOn) ink else Color.WHITE) {
                 speakerOn = !speakerOn
                 Hub.setSpeaker(speakerOn)
                 lastCallState = -1
                 renderCall()
             })
             controls.addView(View(this), lp(dp(28), dp(1)))
-            controls.addView(callAction("\u2716", "End", red, Color.WHITE) { Hub.hangup() })
+            controls.addView(callAction(1, "End", red, Color.WHITE) { Hub.hangup() })
         }
         col.addView(controls, lp(M, W))
         v.addView(col, FrameLayout.LayoutParams(M, M))
@@ -2462,6 +2742,89 @@ class MainActivity : Activity(), UiListener {
         if (v != null) frame.removeView(v)
         statusView = null
         refreshHome()
+    }
+
+    // ================= backup / share app =================
+
+    private fun pickZip(code: Int) {
+        val i = Intent(Intent.ACTION_GET_CONTENT)
+        i.type = "*/*"
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        startActivityForResult(Intent.createChooser(i, tr("Choose")), code)
+    }
+
+    private fun exportBackupUi() {
+        toast("Preparing backup...")
+        Thread {
+            val r = try { Hub.exportBackup() } catch (e: Exception) { "ERR:" + e.message }
+            runOnUiThread {
+                if (r.startsWith("ERR:")) toast("Backup failed: " + r.substring(4))
+                else toast(tr("Backup saved") + ": " + r)
+            }
+        }.start()
+    }
+
+    private fun restoreBackupUi(u: Uri) {
+        dlg().setTitle(tr("Restore from backup"))
+            .setMessage(tr("This replaces the chats and contacts on this phone with the ones from the backup file."))
+            .setPositiveButton(tr("Restore")) { _, _ ->
+                Thread {
+                    val err = Hub.restoreBackup(u)
+                    runOnUiThread {
+                        if (err == null) {
+                            toast("Backup restored")
+                            recreate()
+                        } else {
+                            toast(err)
+                        }
+                    }
+                }.start()
+            }
+            .setNegativeButton(tr("Cancel"), null)
+            .show()
+    }
+
+    private fun appApkFile(): File? = try {
+        val src = File(applicationInfo.sourceDir)
+        val dir = receivedDir(this)
+        dir.mkdirs()
+        val dst = File(dir, "BT-Chat.apk")
+        src.copyTo(dst, overwrite = true)
+        dst
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun shareApp() {
+        Thread {
+            val f = appApkFile()
+            runOnUiThread {
+                if (f == null) {
+                    toast("Could not prepare the app file.")
+                } else {
+                    val u = Uri.parse("content://com.aoun.btchat.files/" + Uri.encode(f.name))
+                    val i = Intent(Intent.ACTION_SEND)
+                    i.type = "application/vnd.android.package-archive"
+                    i.putExtra(Intent.EXTRA_STREAM, u)
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try {
+                        startActivity(Intent.createChooser(i, tr("Share this app")))
+                    } catch (e: Exception) {
+                        toast("Nothing to share with")
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun sendAppToContact() {
+        Thread {
+            val f = appApkFile()
+            runOnUiThread {
+                if (f == null) toast("Could not prepare the app file.")
+                else Hub.sendLocalFile(chatPeer, f, "BT-Chat.apk", 0)
+            }
+        }.start()
     }
 
     // ================= language / photo =================
@@ -2960,6 +3323,31 @@ object I18n {
         "No status to show" to "دکھانے کے لیے کوئی اسٹیٹس نہیں",
         "Loading photo..." to "تصویر آ رہی ہے...",
         "Today" to "آج",
-        "Yesterday" to "کل"
+        "Yesterday" to "کل",
+        "Scan for nearby users" to "قریبی لوگ ڈھونڈیں",
+        "Nearby phones" to "قریبی فون",
+        "Looking for nearby phones..." to "قریبی فون ڈھونڈ رہا ہے...",
+        "No new phones found nearby. Make sure BT Chat is open on the other phone." to "کوئی نیا فون نہیں ملا۔ یقینی بنائیں کہ دوسرے فون پر BT Chat کھلی ہے۔",
+        "Find nearby users" to "قریبی لوگ ڈھونڈیں",
+        "To find nearby phones, Android needs your permission for Nearby devices." to "قریبی فون ڈھونڈنے کے لیے اینڈرائیڈ کو Nearby devices کی آپ کی اجازت چاہیے۔",
+        "To find nearby phones, Android needs the Location permission. BT Chat does not use your location." to "قریبی فون ڈھونڈنے کے لیے اینڈرائیڈ کو Location کی اجازت چاہیے۔ BT Chat آپ کی لوکیشن استعمال نہیں کرتی۔",
+        "Turn on Location" to "لوکیشن آن کریں",
+        "Android needs Location switched on to find nearby Bluetooth phones on this version. BT Chat does not use your location." to "اس ورژن پر قریبی بلوٹوتھ فون ڈھونڈنے کے لیے اینڈرائیڈ کو لوکیشن آن چاہیے۔ BT Chat آپ کی لوکیشن استعمال نہیں کرتی۔",
+        "Permission was not granted." to "اجازت نہیں ملی۔",
+        "Auto-connect to nearby users" to "قریبی لوگوں سے خود جڑیں",
+        "Finds phones around you that have BT Chat and connects without pairing. New people appear as requests that you can accept or block." to "آپ کے آس پاس جن فونز پر BT Chat ہے انہیں ڈھونڈ کر بغیر pair کیے جوڑ دیتی ہے۔ نئے لوگ درخواست کی صورت میں آتے ہیں جنہیں آپ قبول یا بلاک کر سکتے ہیں۔",
+        "This person found you nearby. Do you want to chat with them?" to "اس شخص نے آپ کو قریب میں ڈھونڈا ہے۔ کیا آپ اس سے چیٹ کرنا چاہتے ہیں؟",
+        "new" to "نیا",
+        "Backup and sharing" to "بیک اپ اور شیئرنگ",
+        "Back up chats" to "چیٹ کا بیک اپ بنائیں",
+        "Restore from backup" to "بیک اپ سے واپس لائیں",
+        "Share this app" to "یہ ایپ شیئر کریں",
+        "Preparing backup..." to "بیک اپ تیار ہو رہا ہے...",
+        "Backup saved" to "بیک اپ محفوظ ہو گیا",
+        "Backup restored" to "بیک اپ واپس آ گیا",
+        "This replaces the chats and contacts on this phone with the ones from the backup file." to "اس سے اس فون کی چیٹس اور رابطے بیک اپ فائل والی چیٹس اور رابطوں سے بدل جائیں گے۔",
+        "Restore" to "واپس لائیں",
+        "Could not prepare the app file." to "ایپ کی فائل تیار نہیں ہو سکی۔",
+        "This app (APK)" to "یہ ایپ (APK)"
     )
 }

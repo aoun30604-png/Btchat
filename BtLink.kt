@@ -128,6 +128,12 @@ class BtLink(
 
     val alive: Boolean get() = !closed
 
+    fun isBonded(): Boolean = try {
+        socket.remoteDevice.bondState == BluetoothDevice.BOND_BONDED
+    } catch (e: Exception) {
+        false
+    }
+
     fun address(): String = try {
         socket.remoteDevice.address
     } catch (e: Exception) {
@@ -498,7 +504,8 @@ class BtLink(
 class Contact(
     val peerId: String, var name: String, var address: String, var lastSeen: Long,
     var blocked: Boolean = false, var muted: Boolean = false, var pinned: Boolean = false,
-    var nick: String = ""
+    var nick: String = "",
+    var req: Boolean = false
 )
 
 class Status(
@@ -508,11 +515,11 @@ class Status(
 
 class CallLog(val cid: Long, val peerId: String, val name: String, val dir: Int, val ts: Long, val dur: Long)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 3) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 4) {
     override fun onCreate(d: SQLiteDatabase) {
         d.execSQL(
             "CREATE TABLE contacts(peerId TEXT PRIMARY KEY, name TEXT, address TEXT, lastSeen INTEGER, " +
-                "blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, nick TEXT)"
+                "blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, nick TEXT, req INTEGER DEFAULT 0)"
         )
         d.execSQL(
             "CREATE TABLE msgs(id INTEGER, mine INTEGER, peerId TEXT, body TEXT, status INTEGER, isFile INTEGER, " +
@@ -543,10 +550,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 3) {
         if (o < 3) {
             d.execSQL("ALTER TABLE contacts ADD COLUMN nick TEXT")
         }
+        if (o < 4) {
+            d.execSQL("ALTER TABLE contacts ADD COLUMN req INTEGER DEFAULT 0")
+        }
     }
 
     private val cols = "id, mine, peerId, body, status, isFile, fileName, fileSize, fileKind, progress, path, ts, unread, replyId, replyText"
-    private val ccols = "peerId, name, address, lastSeen, blocked, muted, pinned, nick"
+    private val ccols = "peerId, name, address, lastSeen, blocked, muted, pinned, nick, req"
 
     private fun readMsg(c: Cursor): Msg {
         val m = Msg(c.getLong(0), c.getInt(1) == 1, c.getString(3) ?: "")
@@ -570,7 +580,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 3) {
         val real = c.getString(1) ?: ""
         return Contact(
             c.getString(0), if (nick.isNotEmpty()) nick else real, c.getString(2) ?: "", c.getLong(3),
-            c.getInt(4) == 1, c.getInt(5) == 1, c.getInt(6) == 1, nick
+            c.getInt(4) == 1, c.getInt(5) == 1, c.getInt(6) == 1, nick, c.getInt(8) == 1
         )
     }
 
@@ -695,6 +705,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 3) {
             if (c.moveToFirst()) r = readContact(c)
         }
         return r
+    }
+
+    fun setReq(peer: String, v: Boolean) {
+        writableDatabase.execSQL("UPDATE contacts SET req=? WHERE peerId=?", arrayOf<Any>(if (v) 1 else 0, peer))
     }
 
     fun setNick(peer: String, nick: String) {
@@ -822,6 +836,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 3) {
 class LinkHandler : LinkEvents {
     lateinit var link: BtLink
     var peerId = ""
+    var manual = false
 
     override fun onHello(id: String, name: String) {
         Hub.onHello(this, id, name)
@@ -1009,6 +1024,9 @@ object Hub {
         val t2 = Thread { dialLoop() }
         t2.isDaemon = true
         t2.start()
+        val t3 = Thread { nearbyLoop() }
+        t3.isDaemon = true
+        t3.start()
     }
 
     private fun acceptLoop() {
@@ -1059,14 +1077,14 @@ object Hub {
         val a = bt ?: return false
         synchronized(dialLock) {
             if (isConnectedTo(d.address)) return true
-            if (tryConnect(a, d, false)) return true
-            if (manual && tryConnect(a, d, true)) return true
+            if (tryConnect(a, d, false, manual)) return true
+            if (manual && tryConnect(a, d, true, manual)) return true
             Unit
         }
         return false
     }
 
-    private fun tryConnect(a: BluetoothAdapter, d: BluetoothDevice, legacy: Boolean): Boolean {
+    private fun tryConnect(a: BluetoothAdapter, d: BluetoothDevice, legacy: Boolean, manual: Boolean): Boolean {
         try {
             a.cancelDiscovery()
             val s: BluetoothSocket = if (legacy) {
@@ -1081,15 +1099,16 @@ object Hub {
                 try { s.close() } catch (_: IOException) { }
                 throw e
             }
-            attachSocket(s, true)
+            attachSocket(s, true, manual)
             return true
         } catch (e: Exception) {
             return false
         }
     }
 
-    private fun attachSocket(s: BluetoothSocket, outgoing: Boolean) {
+    private fun attachSocket(s: BluetoothSocket, outgoing: Boolean, manual: Boolean = false) {
         val h = LinkHandler()
+        h.manual = manual
         val l = BtLink(s, receivedDir(app), outgoing, helloBytes(), h)
         h.link = l
         l.start()
@@ -1136,6 +1155,7 @@ object Hub {
         }
         val addr = h.link.address()
         db.saveContact(Contact(id, name, addr, System.currentTimeMillis()))
+        if (c0 == null && !h.manual && !h.link.isBonded()) db.setReq(id, true)
         val link = h.link
         for (m in db.pendingText(id)) {
             if (m.replyId != 0L) link.sendTextReply(m.id, m.text, m.replyId, m.replyText)
@@ -1378,6 +1398,76 @@ object Hub {
     fun cancelSend(m: Msg) {
         links[m.peerId]?.cancelFile(m.id)
         deleteMessage(m)
+    }
+
+    // ---- nearby discovery: find phones that run BT Chat without pairing ----
+    private val failedAt = ConcurrentHashMap<String, Long>()
+    @Volatile private var scanning = false
+
+    fun hasScanPerm(): Boolean =
+        if (Build.VERSION.SDK_INT >= 31)
+            app.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+        else
+            app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun canScan(): Boolean {
+        val a = bt ?: return false
+        return a.isEnabled && hasScanPerm()
+    }
+
+    private fun looksLikePhone(d: BluetoothDevice): Boolean {
+        val c = try { d.bluetoothClass } catch (e: Exception) { null } ?: return true
+        val major = c.majorDeviceClass
+        return major == android.bluetooth.BluetoothClass.Device.Major.PHONE ||
+            major == android.bluetooth.BluetoothClass.Device.Major.UNCATEGORIZED
+    }
+
+    /** Looks around for about 12 seconds and returns phones that are not connected yet. Run on a background thread. */
+    fun scanOnce(): List<BluetoothDevice> {
+        val a = bt ?: return emptyList()
+        if (!canScan() || scanning) return emptyList()
+        scanning = true
+        val found = java.util.Collections.synchronizedList(ArrayList<BluetoothDevice>())
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                if (i.action == BluetoothDevice.ACTION_FOUND) {
+                    val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                    if (d != null && found.none { it.address == d.address }) found.add(d)
+                }
+            }
+        }
+        try {
+            app.registerReceiver(r, IntentFilter(BluetoothDevice.ACTION_FOUND))
+            a.startDiscovery()
+            Thread.sleep(12500)
+        } catch (_: Exception) {
+        } finally {
+            try { a.cancelDiscovery() } catch (_: Exception) { }
+            try { app.unregisterReceiver(r) } catch (_: Exception) { }
+            scanning = false
+        }
+        return ArrayList(found).filter { looksLikePhone(it) && !isConnectedTo(it.address) }
+    }
+
+    private fun nearbyLoop() {
+        while (true) {
+            Thread.sleep(45000)
+            if (!flag("nearby", false) || !btReady() || !canScan()) continue
+            var tries = 0
+            for (d in scanOnce()) {
+                if (tries >= 5) break
+                val addr = d.address
+                val last = failedAt[addr] ?: 0L
+                if (System.currentTimeMillis() - last < 10 * 60 * 1000L) continue
+                tries++
+                if (!dial(d, false)) failedAt[addr] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun setReq(peer: String, v: Boolean) {
+        db.setReq(peer, v)
+        ui?.onContactsChanged()
     }
 
     // ---- language ----
