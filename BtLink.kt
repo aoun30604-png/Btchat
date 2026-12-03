@@ -13,6 +13,7 @@ import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.util.Base64
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -67,7 +68,9 @@ import java.util.concurrent.atomic.AtomicLong
 val APP_UUID: UUID = UUID.fromString("8ce255c0-200a-11e0-ac64-0800200c9a66")
 
 interface LinkEvents {
-    fun onHello(id: String, name: String)
+    fun onHello(id: String, name: String, pub: ByteArray, salt: ByteArray)
+    fun onMesh(bytes: ByteArray)
+    fun onAnnounce(bytes: ByteArray)
     fun onText(id: Long, text: String, replyId: Long, replyText: String)
     fun onTyping()
     fun onPhoto(bytes: ByteArray)
@@ -105,6 +108,7 @@ class BtLink(
     private val recvDir: File,
     val outgoing: Boolean,
     private val hello: ByteArray,
+    val salt: ByteArray,
     private val ev: LinkEvents
 ) {
     private class Incoming(val file: File, val out: FileOutputStream, val size: Long) {
@@ -127,6 +131,40 @@ class BtLink(
     private val cancelled = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
     val alive: Boolean get() = !closed
+
+    @Volatile private var encOn = false
+    private var sendKey: ByteArray? = null
+    private var recvKey: ByteArray? = null
+    private var sendCtr = 0L
+    private var recvCtr = 0L
+
+    val secure: Boolean get() = encOn
+
+    private fun nonce(ctr: Long): ByteArray {
+        val b = ByteBuffer.allocate(12)
+        b.putInt(0)
+        b.putLong(ctr)
+        return b.array()
+    }
+
+    fun enableCrypto(sk: ByteArray, rk: ByteArray) {
+        synchronized(out) {
+            sendKey = sk
+            recvKey = rk
+            sendCtr = 0L
+            recvCtr = 0L
+            encOn = true
+            Unit
+        }
+    }
+
+    fun sendMesh(b: ByteArray) {
+        writer.execute { send(14, b) }
+    }
+
+    fun sendAnnounce(b: ByteArray) {
+        writer.execute { send(15, b) }
+    }
 
     fun isBonded(): Boolean = try {
         socket.remoteDevice.bondState == BluetoothDevice.BOND_BONDED
@@ -154,11 +192,19 @@ class BtLink(
     private fun send(type: Int, data: ByteArray) {
         synchronized(out) {
             try {
+                val sk = sendKey
+                val payload = if (encOn && sk != null) {
+                    val ct = Crypto.seal(sk, nonce(sendCtr), byteArrayOf(type.toByte()), data)
+                    sendCtr++
+                    ct
+                } else {
+                    data
+                }
                 out.writeByte(type)
-                out.writeInt(data.size)
-                out.write(data)
+                out.writeInt(payload.size)
+                out.write(payload)
                 out.flush()
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 try { socket.close() } catch (_: IOException) { }
             }
         }
@@ -336,6 +382,30 @@ class BtLink(
         sendAck(id, 1)
     }
 
+    private fun parseHello(d: ByteArray) {
+        try {
+            val bb = ByteBuffer.wrap(d)
+            if (bb.get().toInt() != 2) {
+                close()
+                return
+            }
+            val il = bb.get().toInt() and 0xFF
+            val ib = ByteArray(il)
+            bb.get(ib)
+            val nl = bb.get().toInt() and 0xFF
+            val nb = ByteArray(nl)
+            bb.get(nb)
+            val pl = bb.getShort().toInt() and 0xFFFF
+            val pb = ByteArray(pl)
+            bb.get(pb)
+            val sb = ByteArray(16)
+            bb.get(sb)
+            ev.onHello(String(ib, Charsets.UTF_8), String(nb, Charsets.UTF_8), pb, sb)
+        } catch (e: Exception) {
+            close()
+        }
+    }
+
     fun cancelFile(id: Long) {
         cancelled.add(id)
     }
@@ -353,10 +423,20 @@ class BtLink(
         try {
             while (true) {
                 val t = inp.readUnsignedByte()
-                val n = inp.readInt()
-                if (n < 0 || n > 70000) break
-                val d = ByteArray(n)
-                inp.readFully(d)
+                val n0 = inp.readInt()
+                if (n0 < 0 || n0 > 70000) break
+                val raw = ByteArray(n0)
+                inp.readFully(raw)
+                val d: ByteArray
+                if (encOn) {
+                    val rk = recvKey ?: break
+                    d = Crypto.open(rk, nonce(recvCtr), byteArrayOf(t.toByte()), raw) ?: break
+                    recvCtr++
+                } else {
+                    if (t != 8) continue
+                    d = raw
+                }
+                val n = d.size
                 when (t) {
                     1 -> if (n >= 8) {
                         val id = ByteBuffer.wrap(d).getLong()
@@ -398,11 +478,9 @@ class BtLink(
                     6 -> chunk(d)
                     7 -> finishIncoming(d)
                     9 -> cancelIncoming(d)
-                    8 -> {
-                        val s = String(d, Charsets.UTF_8)
-                        val i = s.indexOf('\n')
-                        if (i > 0) ev.onHello(s.substring(0, i), s.substring(i + 1))
-                    }
+                    8 -> parseHello(d)
+                    14 -> ev.onMesh(d)
+                    15 -> ev.onAnnounce(d)
                 }
             }
         } catch (_: IOException) {
@@ -501,11 +579,65 @@ class BtLink(
 
 // ======================= data =======================
 
+object Crypto {
+    private val rnd = java.security.SecureRandom()
+
+    fun newKeyPair(): java.security.KeyPair {
+        val g = java.security.KeyPairGenerator.getInstance("EC")
+        g.initialize(java.security.spec.ECGenParameterSpec("secp256r1"), rnd)
+        return g.generateKeyPair()
+    }
+
+    fun pubFrom(b: ByteArray): java.security.PublicKey =
+        java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.X509EncodedKeySpec(b))
+
+    fun privFrom(b: ByteArray): java.security.PrivateKey =
+        java.security.KeyFactory.getInstance("EC").generatePrivate(java.security.spec.PKCS8EncodedKeySpec(b))
+
+    fun sha256(vararg parts: ByteArray): ByteArray {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        for (p in parts) md.update(p)
+        return md.digest()
+    }
+
+    /** Key shared by two phones (each uses its own private key and the other's public key). */
+    fun sharedKey(priv: java.security.PrivateKey, pub: java.security.PublicKey): ByteArray {
+        val ka = javax.crypto.KeyAgreement.getInstance("ECDH")
+        ka.init(priv)
+        ka.doPhase(pub, true)
+        return sha256("btchat-v1".toByteArray(Charsets.UTF_8), ka.generateSecret())
+    }
+
+    fun seal(key: ByteArray, nonce: ByteArray, aad: ByteArray?, plain: ByteArray): ByteArray {
+        val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
+        if (aad != null) c.updateAAD(aad)
+        return c.doFinal(plain)
+    }
+
+    fun open(key: ByteArray, nonce: ByteArray, aad: ByteArray?, data: ByteArray): ByteArray? {
+        return try {
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce))
+            if (aad != null) c.updateAAD(aad)
+            c.doFinal(data)
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
+class MeshPeer(
+    val id: String, var name: String, var pub: ByteArray, var heardAt: Long,
+    var hops: Int, var via: String, var seq: Long
+)
+
 class Contact(
     val peerId: String, var name: String, var address: String, var lastSeen: Long,
     var blocked: Boolean = false, var muted: Boolean = false, var pinned: Boolean = false,
     var nick: String = "",
-    var req: Boolean = false
+    var req: Boolean = false,
+    var pub: String = ""
 )
 
 class Status(
@@ -515,11 +647,11 @@ class Status(
 
 class CallLog(val cid: Long, val peerId: String, val name: String, val dir: Int, val ts: Long, val dur: Long)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 4) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 5) {
     override fun onCreate(d: SQLiteDatabase) {
         d.execSQL(
             "CREATE TABLE contacts(peerId TEXT PRIMARY KEY, name TEXT, address TEXT, lastSeen INTEGER, " +
-                "blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, nick TEXT, req INTEGER DEFAULT 0)"
+                "blocked INTEGER DEFAULT 0, muted INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, nick TEXT, req INTEGER DEFAULT 0, pub TEXT)"
         )
         d.execSQL(
             "CREATE TABLE msgs(id INTEGER, mine INTEGER, peerId TEXT, body TEXT, status INTEGER, isFile INTEGER, " +
@@ -553,10 +685,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 4) {
         if (o < 4) {
             d.execSQL("ALTER TABLE contacts ADD COLUMN req INTEGER DEFAULT 0")
         }
+        if (o < 5) {
+            d.execSQL("ALTER TABLE contacts ADD COLUMN pub TEXT")
+        }
     }
 
     private val cols = "id, mine, peerId, body, status, isFile, fileName, fileSize, fileKind, progress, path, ts, unread, replyId, replyText"
-    private val ccols = "peerId, name, address, lastSeen, blocked, muted, pinned, nick, req"
+    private val ccols = "peerId, name, address, lastSeen, blocked, muted, pinned, nick, req, pub"
 
     private fun readMsg(c: Cursor): Msg {
         val m = Msg(c.getLong(0), c.getInt(1) == 1, c.getString(3) ?: "")
@@ -580,7 +715,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 4) {
         val real = c.getString(1) ?: ""
         return Contact(
             c.getString(0), if (nick.isNotEmpty()) nick else real, c.getString(2) ?: "", c.getLong(3),
-            c.getInt(4) == 1, c.getInt(5) == 1, c.getInt(6) == 1, nick, c.getInt(8) == 1
+            c.getInt(4) == 1, c.getInt(5) == 1, c.getInt(6) == 1, nick, c.getInt(8) == 1, c.getString(9) ?: ""
         )
     }
 
@@ -705,6 +840,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 4) {
             if (c.moveToFirst()) r = readContact(c)
         }
         return r
+    }
+
+    fun setPub(peer: String, pub: String) {
+        writableDatabase.execSQL("UPDATE contacts SET pub=? WHERE peerId=?", arrayOf<Any>(pub, peer))
     }
 
     fun setReq(peer: String, v: Boolean) {
@@ -838,8 +977,16 @@ class LinkHandler : LinkEvents {
     var peerId = ""
     var manual = false
 
-    override fun onHello(id: String, name: String) {
-        Hub.onHello(this, id, name)
+    override fun onHello(id: String, name: String, pub: ByteArray, salt: ByteArray) {
+        Hub.onHello(this, id, name, pub, salt)
+    }
+
+    override fun onMesh(bytes: ByteArray) {
+        if (peerId.isNotEmpty()) Hub.onMesh(this, bytes)
+    }
+
+    override fun onAnnounce(bytes: ByteArray) {
+        if (peerId.isNotEmpty()) Hub.onAnnounce(this, bytes)
     }
 
     override fun onText(id: Long, text: String, replyId: Long, replyText: String) {
@@ -985,17 +1132,57 @@ object Hub {
         }
         myId = id
         myName = prefs.getString("name", null) ?: (Build.MODEL ?: "My phone")
+        loadKeys()
         bt = (app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
         Notif.init()
         try { purgeOldStatuses() } catch (_: Exception) { }
     }
 
-    private fun helloBytes(): ByteArray = (myId + "\n" + myName).toByteArray(Charsets.UTF_8)
+    private val rnd = java.security.SecureRandom()
+    private lateinit var myPriv: java.security.PrivateKey
+    lateinit var myPubBytes: ByteArray
+
+    private fun b64(b: ByteArray): String = Base64.encodeToString(b, Base64.NO_WRAP)
+
+    private fun unb64(s: String): ByteArray = Base64.decode(s, Base64.NO_WRAP)
+
+    private fun loadKeys() {
+        val p = prefs.getString("ecPriv", null)
+        val q = prefs.getString("ecPub", null)
+        if (p != null && q != null) {
+            try {
+                myPriv = Crypto.privFrom(unb64(p))
+                myPubBytes = unb64(q)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        val kp = Crypto.newKeyPair()
+        myPriv = kp.private
+        myPubBytes = kp.public.encoded
+        prefs.edit().putString("ecPriv", b64(kp.private.encoded)).putString("ecPub", b64(myPubBytes)).apply()
+    }
+
+    private fun helloBytes(salt: ByteArray): ByteArray {
+        val idb = myId.toByteArray(Charsets.UTF_8)
+        var nb = myName.toByteArray(Charsets.UTF_8)
+        if (nb.size > 60) nb = nb.copyOf(60)
+        val bb = ByteBuffer.allocate(1 + 1 + idb.size + 1 + nb.size + 2 + myPubBytes.size + 16)
+        bb.put(2.toByte())
+        bb.put(idb.size.toByte())
+        bb.put(idb)
+        bb.put(nb.size.toByte())
+        bb.put(nb)
+        bb.putShort(myPubBytes.size.toShort())
+        bb.put(myPubBytes)
+        bb.put(salt)
+        return bb.array()
+    }
 
     fun setName(n: String) {
         myName = n
         prefs.edit().putString("name", n).apply()
-        for (l in links.values) l.sendHello(helloBytes())
+        for (l in links.values) l.sendHello(helloBytes(l.salt))
     }
 
     private fun btReady(): Boolean {
@@ -1027,6 +1214,9 @@ object Hub {
         val t3 = Thread { nearbyLoop() }
         t3.isDaemon = true
         t3.start()
+        val t4 = Thread { meshLoop() }
+        t4.isDaemon = true
+        t4.start()
     }
 
     private fun acceptLoop() {
@@ -1109,7 +1299,9 @@ object Hub {
     private fun attachSocket(s: BluetoothSocket, outgoing: Boolean, manual: Boolean = false) {
         val h = LinkHandler()
         h.manual = manual
-        val l = BtLink(s, receivedDir(app), outgoing, helloBytes(), h)
+        val salt = ByteArray(16)
+        rnd.nextBytes(salt)
+        val l = BtLink(s, receivedDir(app), outgoing, helloBytes(salt), salt, h)
         h.link = l
         l.start()
     }
@@ -1117,17 +1309,44 @@ object Hub {
     private fun preferred(l: BtLink, peer: String): Boolean =
         if (l.outgoing) myId < peer else peer < myId
 
-    fun onHello(h: LinkHandler, id: String, name: String) {
+    fun onHello(h: LinkHandler, id: String, name: String, pub: ByteArray, salt: ByteArray) {
+        if (h.link.secure) {
+            // a later hello on an open link only changes the name
+            if (h.peerId == id) {
+                db.saveContact(Contact(id, name, h.link.address(), System.currentTimeMillis()))
+                ui?.onContactsChanged()
+            }
+            return
+        }
         if (id.isEmpty() || id == myId) {
             h.link.close()
             return
         }
-        h.peerId = id
+        val pubB64 = b64(pub)
         val c0 = db.contact(id)
+        if (c0 != null && c0.pub.isNotEmpty() && c0.pub != pubB64) {
+            ui?.onNote("Security code changed for " + c0.name + ". Connection refused. You can reset it from the chat menu.")
+            h.link.close()
+            return
+        }
         if (c0 != null && c0.blocked) {
             h.link.close()
             return
         }
+        try {
+            val shared = Crypto.sharedKey(myPriv, Crypto.pubFrom(pub))
+            val iAmLow = myId < id
+            val lowSalt = if (iAmLow) h.link.salt else salt
+            val highSalt = if (iAmLow) salt else h.link.salt
+            val base = Crypto.sha256(shared, lowSalt, highSalt)
+            val kLH = Crypto.sha256(base, byteArrayOf(1))
+            val kHL = Crypto.sha256(base, byteArrayOf(2))
+            h.link.enableCrypto(if (iAmLow) kLH else kHL, if (iAmLow) kHL else kLH)
+        } catch (e: Exception) {
+            h.link.close()
+            return
+        }
+        h.peerId = id
         var toClose: BtLink? = null
         var dropNew = false
         synchronized(lock) {
@@ -1155,15 +1374,14 @@ object Hub {
         }
         val addr = h.link.address()
         db.saveContact(Contact(id, name, addr, System.currentTimeMillis()))
+        if (c0 == null || c0.pub.isEmpty()) db.setPub(id, pubB64)
         if (c0 == null && !h.manual && !h.link.isBonded()) db.setReq(id, true)
         val link = h.link
-        for (m in db.pendingText(id)) {
-            if (m.replyId != 0L) link.sendTextReply(m.id, m.text, m.replyId, m.replyText)
-            else link.sendText(m.id, m.text)
-            db.setStatus(m.id, 1, 1)
-        }
+        flushPending(id)
         sendMyPhoto(link)
         sendAllStatusesTo(link, id)
+        announceSelf()
+        sendDirectoryTo(link)
         ui?.onContactsChanged()
         ui?.onMessagesChanged(id)
         HubService.refresh()
@@ -1260,10 +1478,7 @@ object Hub {
 
     fun markRead(peer: String) {
         val ids = db.markRead(peer)
-        val l = links[peer]
-        if (l != null) {
-            for (i in ids) l.sendAck(i, 2)
-        }
+        for (i in ids) ackTo(peer, i, 2)
     }
 
     fun snippet(m: Msg): String {
@@ -1287,6 +1502,8 @@ object Hub {
         val l = links[peer]
         if (l != null && l.alive) {
             if (m.replyId != 0L) l.sendTextReply(m.id, text, m.replyId, m.replyText) else l.sendText(m.id, text)
+            db.setStatus(m.id, 1, 1)
+        } else if (meshReachable(peer) && sendMeshText(peer, m)) {
             db.setStatus(m.id, 1, 1)
         }
         ui?.onMessagesChanged(peer)
@@ -1505,6 +1722,294 @@ object Hub {
 
     fun clearPin() {
         prefs.edit().remove("pinSalt").remove("pinHash").remove("pinLen").apply()
+    }
+
+    // ---- mesh network (end-to-end encrypted messages that hop through other phones) ----
+    val directory = ConcurrentHashMap<String, MeshPeer>()
+    private val lastSeq = ConcurrentHashMap<String, Long>()
+    private val seenS = HashSet<Long>()
+    private val seenQ = java.util.ArrayDeque<Long>()
+
+    fun relayOn(): Boolean = flag("relay", false) || flag("tower", false)
+
+    private fun firstSeen(pkt: Long): Boolean = synchronized(seenS) {
+        if (!seenS.add(pkt)) {
+            false
+        } else {
+            seenQ.add(pkt)
+            if (seenQ.size > 2000) seenS.remove(seenQ.poll())
+            true
+        }
+    }
+
+    fun meshReachable(peer: String): Boolean {
+        val p = directory[peer] ?: return false
+        if (System.currentTimeMillis() - p.heardAt > 150000) return false
+        val l = links[p.via] ?: return false
+        return l.alive && l.secure
+    }
+
+    fun meshHops(peer: String): Int = directory[peer]?.hops ?: 0
+
+    fun resetPub(peer: String) {
+        db.setPub(peer, "")
+    }
+
+    fun addFromMesh(id: String) {
+        val p = directory[id] ?: return
+        db.saveContact(Contact(id, p.name, "", System.currentTimeMillis()))
+        db.setPub(id, b64(p.pub))
+        ui?.onContactsChanged()
+    }
+
+    fun safetyCode(peer: String): String {
+        val c = db.contact(peer) ?: return ""
+        if (c.pub.isEmpty()) return ""
+        val a = myPubBytes
+        val b = unb64(c.pub)
+        val aFirst = b64(a) < c.pub
+        val d = Crypto.sha256(if (aFirst) a else b, if (aFirst) b else a)
+        val groups = ArrayList<String>()
+        for (k in 0 until 6) {
+            val v = ((d[k * 3].toInt() and 0xFF) shl 16) or ((d[k * 3 + 1].toInt() and 0xFF) shl 8) or (d[k * 3 + 2].toInt() and 0xFF)
+            groups.add("%05d".format(v % 100000))
+        }
+        return groups.joinToString("  ")
+    }
+
+    private fun announceBytes(ttl: Int, hops: Int, seq: Long, id: String, name: String, pub: ByteArray): ByteArray {
+        var nb = name.toByteArray(Charsets.UTF_8)
+        if (nb.size > 60) nb = nb.copyOf(60)
+        val bb = ByteBuffer.allocate(1 + 1 + 8 + 8 + 1 + nb.size + 2 + pub.size)
+        bb.put(ttl.toByte())
+        bb.put(hops.toByte())
+        bb.putLong(seq)
+        bb.putLong(id.toLongOrNull() ?: 0L)
+        bb.put(nb.size.toByte())
+        bb.put(nb)
+        bb.putShort(pub.size.toShort())
+        bb.put(pub)
+        return bb.array()
+    }
+
+    fun announceSelf() {
+        val b = announceBytes(12, 0, System.currentTimeMillis(), myId, myName, myPubBytes)
+        for (l in links.values) {
+            if (l.alive && l.secure) l.sendAnnounce(b)
+        }
+    }
+
+    private fun sendDirectoryTo(l: BtLink) {
+        if (!relayOn()) return
+        val now = System.currentTimeMillis()
+        for (p in directory.values) {
+            if (now - p.heardAt < 150000) l.sendAnnounce(announceBytes(8, p.hops, p.seq, p.id, p.name, p.pub))
+        }
+    }
+
+    fun onAnnounce(h: LinkHandler, d: ByteArray) {
+        try {
+            val bb = ByteBuffer.wrap(d)
+            val ttl = bb.get().toInt() and 0xFF
+            val hops = bb.get().toInt() and 0xFF
+            val seq = bb.getLong()
+            val idl = bb.getLong()
+            val nl = bb.get().toInt() and 0xFF
+            val nb = ByteArray(nl)
+            bb.get(nb)
+            val pl = bb.getShort().toInt() and 0xFFFF
+            val pb = ByteArray(pl)
+            bb.get(pb)
+            val id = idl.toString()
+            if (id == myId) return
+            val last = lastSeq[id] ?: 0L
+            if (seq <= last) return
+            lastSeq[id] = seq
+            val name = String(nb, Charsets.UTF_8)
+            val c = db.contact(id)
+            if (c != null && c.pub.isNotEmpty() && c.pub != b64(pb)) return
+            directory[id] = MeshPeer(id, name, pb, System.currentTimeMillis(), hops + 1, h.peerId, seq)
+            if (ttl > 1 && relayOn()) {
+                val fwd = announceBytes(ttl - 1, hops + 1, seq, id, name, pb)
+                for ((pid, l) in links) {
+                    if (pid != h.peerId && l.alive && l.secure) l.sendAnnounce(fwd)
+                }
+            }
+            flushPending(id)
+            ui?.onContactsChanged()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun peerPubOf(peer: String): ByteArray? {
+        val c = db.contact(peer)
+        if (c != null && c.pub.isNotEmpty()) return unb64(c.pub)
+        return directory[peer]?.pub
+    }
+
+    private fun meshKey(peerPub: ByteArray): ByteArray? = try {
+        Crypto.sha256(Crypto.sharedKey(myPriv, Crypto.pubFrom(peerPub)), "mesh".toByteArray(Charsets.UTF_8))
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun routeFrame(dst: String, frame: ByteArray, incoming: String?): Boolean {
+        val direct = links[dst]
+        if (direct != null && direct.alive && direct.secure) {
+            direct.sendMesh(frame)
+            return true
+        }
+        val via = directory[dst]?.via
+        val vl = if (via != null) links[via] else null
+        if (vl != null && vl.alive && vl.secure && via != incoming) {
+            vl.sendMesh(frame)
+            return true
+        }
+        var sent = false
+        for ((pid, l) in links) {
+            if (pid != incoming && l.alive && l.secure) {
+                l.sendMesh(frame)
+                sent = true
+            }
+        }
+        return sent
+    }
+
+    private fun sendMeshPacket(dst: String, kind: Int, inner: ByteArray): Boolean {
+        try {
+            val pub = peerPubOf(dst) ?: return false
+            val key = meshKey(pub) ?: return false
+            val src = myId.toLongOrNull() ?: return false
+            val dl = dst.toLongOrNull() ?: return false
+            val pkt = rnd.nextLong()
+            val nonce = ByteArray(12)
+            rnd.nextBytes(nonce)
+            val aad = ByteBuffer.allocate(25).putLong(pkt).putLong(src).putLong(dl).put(kind.toByte()).array()
+            val ct = Crypto.seal(key, nonce, aad, inner)
+            val frame = ByteBuffer.allocate(8 + 8 + 8 + 1 + 1 + 12 + ct.size)
+                .putLong(pkt).putLong(src).putLong(dl).put(12.toByte()).put(kind.toByte()).put(nonce).put(ct).array()
+            firstSeen(pkt)
+            return routeFrame(dst, frame, null)
+        } catch (e: Exception) {
+            return false
+        }
+    }
+
+    private fun sendMeshText(peer: String, m: Msg): Boolean {
+        val tb = m.text.toByteArray(Charsets.UTF_8)
+        var rb = m.replyText.toByteArray(Charsets.UTF_8)
+        if (rb.size > 400) rb = rb.copyOf(400)
+        val inner = ByteBuffer.allocate(8 + 8 + 2 + rb.size + tb.size)
+            .putLong(m.id).putLong(m.replyId).putShort(rb.size.toShort()).put(rb).put(tb).array()
+        return sendMeshPacket(peer, 1, inner)
+    }
+
+    fun ackTo(peer: String, id: Long, status: Int) {
+        val l = links[peer]
+        if (l != null && l.alive && l.secure) {
+            l.sendAck(id, status)
+            return
+        }
+        sendMeshPacket(peer, 2, ByteBuffer.allocate(9).putLong(id).put(status.toByte()).array())
+    }
+
+    private fun flushPending(peer: String) {
+        for (m in db.pendingText(peer)) {
+            val l = links[peer]
+            val ok: Boolean
+            if (l != null && l.alive && l.secure) {
+                if (m.replyId != 0L) l.sendTextReply(m.id, m.text, m.replyId, m.replyText) else l.sendText(m.id, m.text)
+                ok = true
+            } else if (meshReachable(peer)) {
+                ok = sendMeshText(peer, m)
+            } else {
+                ok = false
+            }
+            if (ok) db.setStatus(m.id, 1, 1) else break
+        }
+        ui?.onMessagesChanged(peer)
+    }
+
+    fun onMesh(h: LinkHandler, d: ByteArray) {
+        try {
+            if (d.size < 38 + 16) return
+            val bb = ByteBuffer.wrap(d)
+            val pkt = bb.getLong()
+            val src = bb.getLong()
+            val dst = bb.getLong()
+            val ttl = bb.get().toInt() and 0xFF
+            val kind = bb.get().toInt() and 0xFF
+            if (!firstSeen(pkt)) return
+            val dstId = dst.toString()
+            if (dstId == myId) {
+                deliverMesh(src.toString(), pkt, kind, d)
+                return
+            }
+            if (ttl <= 1 || !relayOn()) return
+            val fwd = d.copyOf()
+            fwd[24] = (ttl - 1).toByte()
+            routeFrame(dstId, fwd, h.peerId)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun deliverMesh(src: String, pkt: Long, kind: Int, d: ByteArray) {
+        val c = db.contact(src)
+        if (c != null && c.blocked) return
+        val pub = peerPubOf(src) ?: return
+        val key = meshKey(pub) ?: return
+        val nonce = d.copyOfRange(26, 38)
+        val ct = d.copyOfRange(38, d.size)
+        val aad = ByteBuffer.allocate(25).putLong(pkt).putLong(src.toLong()).putLong(myId.toLong()).put(kind.toByte()).array()
+        val plain = Crypto.open(key, nonce, aad, ct) ?: return
+        if (kind == 1) {
+            if (plain.size < 18) return
+            val bb = ByteBuffer.wrap(plain)
+            val mid = bb.getLong()
+            val rid = bb.getLong()
+            val rl = bb.getShort().toInt() and 0xFFFF
+            if (18 + rl > plain.size) return
+            val rt = String(plain, 18, rl, Charsets.UTF_8)
+            val tx = String(plain, 18 + rl, plain.size - 18 - rl, Charsets.UTF_8)
+            if (c == null) {
+                val mp = directory[src]
+                db.saveContact(Contact(src, mp?.name ?: src, "", System.currentTimeMillis()))
+                db.setPub(src, b64(pub))
+                db.setReq(src, true)
+            } else if (c.pub.isEmpty()) {
+                db.setPub(src, b64(pub))
+            }
+            val m = Msg(mid, false, tx)
+            m.peerId = src
+            m.unread = true
+            m.replyId = rid
+            m.replyText = rt
+            db.saveMsg(m)
+            if (ui?.isViewing(src) == true) markRead(src)
+            else if (db.contact(src)?.muted != true) Notif.message(src, db.contact(src)?.name ?: tr("New message"), tx)
+            ackTo(src, mid, 1)
+            ui?.onContactsChanged()
+            ui?.onMessagesChanged(src)
+        } else if (kind == 2) {
+            if (plain.size < 9) return
+            val bb = ByteBuffer.wrap(plain)
+            val mid = bb.getLong()
+            val st = bb.get().toInt()
+            db.setStatus(mid, 1, st + 1)
+            ui?.onMessagesChanged(src)
+        }
+    }
+
+    private fun meshLoop() {
+        while (true) {
+            Thread.sleep(45000)
+            try { announceSelf() } catch (_: Exception) { }
+            val now = System.currentTimeMillis()
+            for (p in directory.values) {
+                if (now - p.heardAt > 300000) directory.remove(p.id)
+            }
+            ui?.onContactsChanged()
+        }
     }
 
     // ---- language ----
@@ -2058,6 +2563,7 @@ object Notif {
 
     fun message(peer: String, name: String, preview: String) {
         try {
+            if (Hub.flag("tower", false)) return
             if (Hub.flag("lockOn", false) && Hub.flag("lockHide", true)) {
                 val s0 = Hub.flag("msgSound")
                 val v0 = Hub.flag("msgVibrate")
@@ -2334,7 +2840,8 @@ class HubService : Service() {
         val a = Hub.bt
         if (a == null || !a.isEnabled) return Hub.tr("Bluetooth is off. Tap to open.")
         val n = Hub.onlineCount()
-        return if (n > 0) n.toString() + " " + Hub.tr("connected") else Hub.tr("Looking for nearby phones")
+        val base = if (n > 0) n.toString() + " " + Hub.tr("connected") else Hub.tr("Looking for nearby phones")
+        return if (Hub.relayOn()) base + "  \u2022  " + Hub.tr("Relaying") else base
     }
 
     fun enter(call: Boolean) {

@@ -1343,7 +1343,7 @@ class MainActivity : Activity(), UiListener {
 
     private fun updateHomeSub() {
         val n = Hub.onlineCount()
-        homeSub?.text = tr("You") + ": " + Hub.myName + "  \u2022  ID " + Hub.myId + "  \u2022  " + n + " " + tr("online")
+        homeSub?.text = tr("You") + ": " + Hub.myName + "  \u2022  ID " + Hub.myId + "  \u2022  " + n + " " + tr("online") + (if (Hub.flag("tower", false)) "  \u2022  " + tr("Tower mode") else "")
     }
 
     private fun refreshHome() {
@@ -1461,6 +1461,10 @@ class MainActivity : Activity(), UiListener {
         val keys = ArrayList<String>()
         if (inChat) keys.add("Search")
         keys.add("Rename")
+        if (c.pub.isNotEmpty()) {
+            keys.add("Security code")
+            keys.add("Reset security code")
+        }
         keys.add(if (c.muted) "Unmute chat" else "Mute chat")
         keys.add(if (c.pinned) "Unpin chat" else "Pin chat")
         keys.add(if (c.blocked) "Unblock" else "Block")
@@ -1471,6 +1475,13 @@ class MainActivity : Activity(), UiListener {
             when (keys[which]) {
                 "Search" -> toggleSearch()
                 "Rename" -> renameContact(c)
+                "Security code" -> dlg().setTitle(tr("Security code"))
+                    .setMessage(Hub.safetyCode(c.peerId) + "\n\n" + tr("Compare this code with your contact in person. If it matches, nobody is listening in between."))
+                    .setPositiveButton(tr("OK"), null).show()
+                "Reset security code" -> {
+                    Hub.resetPub(c.peerId)
+                    toast("Security code reset. It will be saved again when you next connect.")
+                }
                 "Mute chat" -> Hub.setContactFlag(c.peerId, "muted", true)
                 "Unmute chat" -> Hub.setContactFlag(c.peerId, "muted", false)
                 "Pin chat" -> Hub.setContactFlag(c.peerId, "pinned", true)
@@ -1716,6 +1727,44 @@ class MainActivity : Activity(), UiListener {
         lk.addView(switchRowDef("Block screenshots and hide in recent apps", "secure", false) { applySecure() })
         col.addView(lk, lp(M, W).apply { topMargin = dp(14) })
 
+        val mc = LinearLayout(this)
+        mc.orientation = LinearLayout.VERTICAL
+        mc.background = rounded(surface, 16)
+        mc.setPadding(dp(16), dp(12), dp(16), dp(12))
+        mc.addView(label("Mesh network", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        mc.addView(label("Messages can hop through other phones to reach people who are out of range. Everything is end-to-end encrypted, so phones in the middle cannot read it.", 12f, gray).apply {
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        mc.addView(switchRowDef("Help the network by relaying for others", "relay", false) { HubService.refresh() })
+        val tw = LinearLayout(this)
+        tw.gravity = Gravity.CENTER_VERTICAL
+        tw.setPadding(0, dp(8), 0, dp(2))
+        tw.addView(label("Tower mode (spare phone, keep it plugged in)", 15f, ink), lp(0, W, 1f))
+        val ts = Switch(this)
+        ts.isChecked = Hub.flag("tower", false)
+        ts.setOnCheckedChangeListener { _, on ->
+            if (!on) {
+                Hub.setFlag("tower", false)
+                HubService.refresh()
+            } else if (Hub.hasScanPerm()) {
+                Hub.setFlag("tower", true)
+                Hub.setFlag("nearby", true)
+                HubService.refresh()
+            } else {
+                ts.isChecked = false
+                ensureScanPermission {
+                    Hub.setFlag("tower", true)
+                    Hub.setFlag("nearby", true)
+                    showTab()
+                }
+            }
+        }
+        tw.addView(ts)
+        mc.addView(tw)
+        mc.addView(label(tr("In the network now") + ": " + Hub.directory.size, 13f, gray).apply { setPadding(0, dp(6), 0, 0) })
+        mc.addView(btn("People in the network", btnBg, btnFg) { showMeshPeers() }, lp(M, W).apply { topMargin = dp(6) })
+        col.addView(mc, lp(M, W).apply { topMargin = dp(14) })
+
         val snd = LinearLayout(this)
         snd.orientation = LinearLayout.VERTICAL
         snd.background = rounded(surface, 16)
@@ -1840,6 +1889,8 @@ class MainActivity : Activity(), UiListener {
         root.addView(status, lp(M, W))
         root.addView(btn("Scan for nearby users", teal, Color.WHITE) { scanNearby(status) },
             lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), 0) })
+        root.addView(btn("People in the network", btnBg, btnFg) { showMeshPeers() },
+            lp(M, W).apply { setMargins(dp(14), dp(6), dp(14), 0) })
         root.addView(btn("Pair a new phone (Bluetooth settings)", btnBg, btnFg) {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
         }, lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), dp(14)) })
@@ -2109,15 +2160,17 @@ class MainActivity : Activity(), UiListener {
         if (screen != 1) return
         val c = Hub.db.contact(chatPeer)
         val on = Hub.isOnline(chatPeer)
+        val mesh = !on && Hub.meshReachable(chatPeer)
         val seen = c?.lastSeen ?: 0L
         chatStatus?.text = when {
             c != null && c.blocked -> tr("blocked")
             on && System.currentTimeMillis() < typingUntil -> tr("typing...")
             on -> tr("online")
+            mesh -> tr("online via network") + " \u2022 " + Hub.meshHops(chatPeer) + " " + tr("hops")
             seen > 0 -> tr("last seen") + " " + fmtDay(seen)
             else -> tr("offline")
         }
-        offlineBar?.visibility = if (on) View.GONE else View.VISIBLE
+        offlineBar?.visibility = if (on || mesh) View.GONE else View.VISIBLE
     }
 
     private fun reloadChat() {
@@ -2379,7 +2432,7 @@ class MainActivity : Activity(), UiListener {
 
     private fun startCall(peer: String) {
         if (!Hub.isOnline(peer)) {
-            toast("This contact is offline.")
+            toast(if (Hub.meshReachable(peer)) "Calls need a direct Bluetooth connection." else "This contact is offline.")
             return
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -3102,6 +3155,23 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
+    private fun showMeshPeers() {
+        val list = ArrayList<MeshPeer>()
+        val now = System.currentTimeMillis()
+        for (p in Hub.directory.values) {
+            if (now - p.heardAt < 150000 && Hub.db.contact(p.id) == null) list.add(p)
+        }
+        if (list.isEmpty()) {
+            toast("Nobody new in the network right now.")
+            return
+        }
+        val names = list.map { it.name + "  \u2022  " + it.hops + " " + tr("hops") }.toTypedArray()
+        dlg().setTitle(tr("People in the network")).setItems(names) { _, which ->
+            Hub.addFromMesh(list[which].id)
+            showChat(list[which].id)
+        }.show()
+    }
+
     // ================= backup / share app =================
 
     private fun pickZip(code: Int) {
@@ -3731,6 +3801,22 @@ object I18n {
         "Unlock BT Chat" to "BT Chat کھولیں",
         "Use PIN" to "پن استعمال کریں",
         "Use fingerprint" to "فنگر پرنٹ استعمال کریں",
-        "OK" to "ٹھیک ہے"
+        "OK" to "ٹھیک ہے",
+        "Mesh network" to "مَیش نیٹ ورک",
+        "Messages can hop through other phones to reach people who are out of range. Everything is end-to-end encrypted, so phones in the middle cannot read it." to "میسیج دوسرے فونز کے ذریعے آگے جا کر ان لوگوں تک پہنچ سکتے ہیں جو رینج سے باہر ہیں۔ سب کچھ شروع سے آخر تک انکرپٹ ہوتا ہے، اس لیے بیچ والے فون اسے پڑھ نہیں سکتے۔",
+        "Help the network by relaying for others" to "دوسروں کے میسیج آگے بھیج کر نیٹ ورک کی مدد کریں",
+        "Tower mode (spare phone, keep it plugged in)" to "ٹاور موڈ (فالتو فون، چارجر پر لگا رہنے دیں)",
+        "In the network now" to "ابھی نیٹ ورک میں",
+        "People in the network" to "نیٹ ورک میں موجود لوگ",
+        "Nobody new in the network right now." to "ابھی نیٹ ورک میں کوئی نیا شخص نہیں۔",
+        "hops" to "پڑاؤ",
+        "online via network" to "نیٹ ورک کے ذریعے آن لائن",
+        "Security code" to "سیکیورٹی کوڈ",
+        "Reset security code" to "سیکیورٹی کوڈ ری سیٹ کریں",
+        "Compare this code with your contact in person. If it matches, nobody is listening in between." to "یہ کوڈ اپنے رابطے کے ساتھ آمنے سامنے ملائیں۔ اگر مل جائے تو بیچ میں کوئی نہیں سن رہا۔",
+        "Security code reset. It will be saved again when you next connect." to "سیکیورٹی کوڈ ری سیٹ ہو گیا۔ اگلی بار جڑنے پر دوبارہ محفوظ ہو جائے گا۔",
+        "Calls need a direct Bluetooth connection." to "کال کے لیے براہِ راست بلوٹوتھ کنکشن چاہیے۔",
+        "Tower mode" to "ٹاور موڈ",
+        "Relaying" to "آگے بھیج رہا ہے"
     )
 }
