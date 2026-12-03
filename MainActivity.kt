@@ -836,6 +836,8 @@ class MainActivity : Activity(), UiListener {
         }
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
         window.statusBarColor = tealDark
+        locked = lockEnabled() && !(Hub.unlockedSession && Hub.lastLeftAt > 0 &&
+            android.os.SystemClock.elapsedRealtime() - Hub.lastLeftAt < lockTimeoutMs())
         frame = FrameLayout(this)
         body = FrameLayout(this)
         frame.addView(body, FrameLayout.LayoutParams(M, M))
@@ -891,6 +893,15 @@ class MainActivity : Activity(), UiListener {
         super.onResume()
         resumed = true
         Hub.ui = this
+        if (leaving) {
+            leaving = false
+        } else if (lockEnabled() && !locked && Hub.lastLeftAt > 0 &&
+            android.os.SystemClock.elapsedRealtime() - Hub.lastLeftAt >= lockTimeoutMs()
+        ) {
+            locked = true
+        }
+        applySecure()
+        updateLock()
         if (pendingCore) {
             pendingCore = false
             askCorePermissions()
@@ -906,12 +917,17 @@ class MainActivity : Activity(), UiListener {
     override fun onPause() {
         super.onPause()
         resumed = false
+        Hub.lastLeftAt = android.os.SystemClock.elapsedRealtime()
         if (recorder != null) finishRecording(false)
         stopPlay()
         if (Hub.ui === this) Hub.ui = null
     }
 
     override fun onBackPressed() {
+        if (lockView != null) {
+            if (padMode == 0) moveTaskToBack(true) else hideLock()
+            return
+        }
         if (statusView != null) {
             closeStatus()
             return
@@ -1189,6 +1205,7 @@ class MainActivity : Activity(), UiListener {
     override fun onCallStateChanged() {
         runOnUiThread {
             renderCall()
+            updateLock()
             refreshCurrent()
         }
     }
@@ -1646,6 +1663,58 @@ class MainActivity : Activity(), UiListener {
             setPadding(0, dp(2), 0, 0)
         })
         col.addView(gen, lp(M, W).apply { topMargin = dp(14) })
+
+        val lk = LinearLayout(this)
+        lk.orientation = LinearLayout.VERTICAL
+        lk.background = rounded(surface, 16)
+        lk.setPadding(dp(16), dp(12), dp(16), dp(12))
+        lk.addView(label("App lock", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        val lr = LinearLayout(this)
+        lr.gravity = Gravity.CENTER_VERTICAL
+        lr.setPadding(0, dp(8), 0, dp(2))
+        lr.addView(label("Lock the app with a PIN", 15f, ink), lp(0, W, 1f))
+        val ls = Switch(this)
+        ls.isChecked = lockEnabled()
+        var guard = false
+        ls.setOnCheckedChangeListener { _, on ->
+            if (!guard) {
+                guard = true
+                ls.isChecked = !on
+                guard = false
+                if (on) {
+                    showPad(1) {
+                        Hub.setFlag("lockOn", true)
+                        Hub.unlockedSession = true
+                        showTab()
+                    }
+                } else {
+                    showPad(3) {
+                        Hub.setFlag("lockOn", false)
+                        Hub.clearPin()
+                        showTab()
+                    }
+                }
+            }
+        }
+        lr.addView(ls)
+        lk.addView(lr)
+        if (lockEnabled()) {
+            lk.addView(btn("Change PIN", btnBg, btnFg) {
+                showPad(3) {
+                    showPad(1) {
+                        Hub.unlockedSession = true
+                        toast("PIN changed")
+                        showTab()
+                    }
+                }
+            }, lp(M, W).apply { topMargin = dp(6) })
+            lk.addView(btn(tr("Auto-lock after") + ": " + lockTimeoutLabel(), btnBg, btnFg) { chooseLockTimeout() },
+                lp(M, W).apply { topMargin = dp(6) })
+            if (Build.VERSION.SDK_INT >= 28) lk.addView(switchRowDef("Use fingerprint or face", "lockBio", false) { })
+            lk.addView(switchRowDef("Hide message content in notifications", "lockHide", true) { })
+        }
+        lk.addView(switchRowDef("Block screenshots and hide in recent apps", "secure", false) { applySecure() })
+        col.addView(lk, lp(M, W).apply { topMargin = dp(14) })
 
         val snd = LinearLayout(this)
         snd.orientation = LinearLayout.VERTICAL
@@ -2744,6 +2813,295 @@ class MainActivity : Activity(), UiListener {
         refreshHome()
     }
 
+    // ================= app lock =================
+
+    private var lockView: View? = null
+    private var padEntered = StringBuilder()
+    private var padFirst: String? = null
+    private var padMode = -1
+    private var padDone: (() -> Unit)? = null
+    private var padTitle: TextView? = null
+    private var padMsg: TextView? = null
+    private var padDots: LinearLayout? = null
+    private var padWrong = 0
+    private var padBlockedUntil = 0L
+    private var locked = false
+    private var leaving = false
+
+    override fun startActivity(intent: Intent) {
+        leaving = true
+        super.startActivity(intent)
+    }
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int) {
+        leaving = true
+        super.startActivityForResult(intent, requestCode)
+    }
+
+    private fun lockEnabled(): Boolean = Hub.flag("lockOn", false) && Hub.hasPin()
+
+    private fun lockTimeoutMs(): Long = (Hub.settingString("lockTimeout")?.toLongOrNull() ?: 15L) * 1000L
+
+    private fun lockTimeoutLabel(): String = when (Hub.settingString("lockTimeout")?.toLongOrNull() ?: 15L) {
+        15L -> tr("15 seconds")
+        60L -> tr("1 minute")
+        300L -> tr("5 minutes")
+        else -> tr("30 minutes")
+    }
+
+    private fun chooseLockTimeout() {
+        val vals = longArrayOf(15, 60, 300, 1800)
+        val labels = arrayOf(tr("15 seconds"), tr("1 minute"), tr("5 minutes"), tr("30 minutes"))
+        dlg().setTitle(tr("Auto-lock after")).setItems(labels) { _, which ->
+            Hub.setSettingString("lockTimeout", vals[which].toString())
+            showTab()
+        }.show()
+    }
+
+    private fun applySecure() {
+        if (Hub.flag("secure", false)) {
+            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun switchRowDef(title: String, key: String, def: Boolean, after: () -> Unit): View {
+        val r = LinearLayout(this)
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(0, dp(8), 0, dp(8))
+        r.addView(label(title, 15f, ink), lp(0, W, 1f))
+        val s = Switch(this)
+        s.isChecked = Hub.flag(key, def)
+        s.setOnCheckedChangeListener { _, c ->
+            Hub.setFlag(key, c)
+            after()
+        }
+        r.addView(s)
+        return r
+    }
+
+    private fun updateLock() {
+        if (!this::frame.isInitialized) return
+        if (locked && lockEnabled() && Hub.callState == 0) {
+            if (lockView == null) {
+                showPad(0) {
+                    locked = false
+                    Hub.unlockedSession = true
+                }
+            }
+        } else if (lockView != null && padMode == 0) {
+            hideLock()
+        }
+    }
+
+    private fun hideLock() {
+        val v = lockView
+        if (v != null) frame.removeView(v)
+        lockView = null
+        padMode = -1
+    }
+
+    /** mode 0 = unlock, 1 = create a new PIN, 3 = check the current PIN first. */
+    private fun showPad(mode: Int, onDone: () -> Unit) {
+        hideLock()
+        padMode = mode
+        padDone = onDone
+        padEntered = StringBuilder()
+        padFirst = null
+        val root = FrameLayout(this)
+        root.isClickable = true
+        root.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.parseColor("#042F2E"), Color.parseColor("#0F766E"))
+        )
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER
+        col.setPadding(dp(24), dp(24), dp(24), dp(16))
+
+        val logo = label("BT", 22f, Color.WHITE)
+        logo.gravity = Gravity.CENTER
+        logo.setTypeface(null, Typeface.BOLD)
+        logo.background = circle(Color.parseColor("#33FFFFFF"))
+        col.addView(logo, lp(dp(72), dp(72)))
+        val title = label(
+            when (mode) {
+                1 -> "Create a PIN"
+                3 -> "Enter your current PIN"
+                else -> "Enter your PIN"
+            }, 20f, Color.WHITE
+        )
+        title.setTypeface(null, Typeface.BOLD)
+        title.setPadding(0, dp(16), 0, dp(4))
+        padTitle = title
+        col.addView(title)
+        val msg = label(if (mode == 1) "Use 4 to 6 digits" else " ", 13f, tealLight)
+        padMsg = msg
+        col.addView(msg)
+
+        val dots = LinearLayout(this)
+        dots.gravity = Gravity.CENTER
+        dots.setPadding(0, dp(14), 0, dp(10))
+        val n = if (mode == 1) 6 else Hub.pinLen()
+        for (k in 0 until n) {
+            val dot = View(this)
+            dot.background = circle(Color.parseColor("#55FFFFFF"))
+            dots.addView(dot, lp(dp(14), dp(14)).apply { setMargins(dp(6), 0, dp(6), 0) })
+        }
+        padDots = dots
+        col.addView(dots)
+
+        val keys = arrayOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "L", "0", "B")
+        for (r in 0 until 4) {
+            val row = LinearLayout(this)
+            row.gravity = Gravity.CENTER
+            for (ci in 0 until 3) {
+                val k = keys[r * 3 + ci]
+                val b = TextView(this)
+                b.gravity = Gravity.CENTER
+                b.setTextColor(Color.WHITE)
+                b.textSize = 24f
+                if (k == "B") {
+                    b.text = "\u2190"
+                    b.background = rippleRounded(Color.TRANSPARENT, 36)
+                    b.setOnClickListener { padBack() }
+                } else if (k == "L") {
+                    if (mode == 1) {
+                        b.text = tr("OK")
+                        b.textSize = 16f
+                        b.background = circle(Color.parseColor("#33FFFFFF"))
+                        b.setOnClickListener { padSubmit() }
+                    }
+                } else {
+                    b.text = k
+                    b.background = circle(Color.parseColor("#22FFFFFF"))
+                    b.setOnClickListener { padKey(k) }
+                }
+                row.addView(b, lp(dp(70), dp(70)).apply { setMargins(dp(12), dp(6), dp(12), dp(6)) })
+            }
+            col.addView(row)
+        }
+        if (mode == 0 && Build.VERSION.SDK_INT >= 28 && Hub.flag("lockBio", false)) {
+            val bio = label("Use fingerprint", 15f, tealLight)
+            bio.setPadding(0, dp(12), 0, 0)
+            bio.setOnClickListener { tryBiometric() }
+            col.addView(bio)
+        }
+        if (mode != 0) {
+            val cancel = label("Cancel", 15f, tealLight)
+            cancel.setPadding(0, dp(12), 0, 0)
+            cancel.setOnClickListener { hideLock() }
+            col.addView(cancel)
+        }
+        root.addView(col, FrameLayout.LayoutParams(M, M))
+        frame.addView(root, FrameLayout.LayoutParams(M, M))
+        lockView = root
+        if (mode == 0) tryBiometric()
+    }
+
+    private fun refreshDots() {
+        val d = padDots ?: return
+        for (k in 0 until d.childCount) {
+            d.getChildAt(k).background = circle(if (k < padEntered.length) Color.WHITE else Color.parseColor("#55FFFFFF"))
+        }
+    }
+
+    private fun padKey(digit: String) {
+        if (System.currentTimeMillis() < padBlockedUntil) return
+        val max = if (padMode == 1) 6 else Hub.pinLen()
+        if (padEntered.length >= max) return
+        padEntered.append(digit)
+        refreshDots()
+        if (padMode != 1 && padEntered.length == Hub.pinLen()) padSubmit()
+    }
+
+    private fun padBack() {
+        if (padEntered.isNotEmpty()) {
+            padEntered.setLength(padEntered.length - 1)
+            refreshDots()
+        }
+    }
+
+    private fun padError(text: String) {
+        padMsg?.text = tr(text)
+        padMsg?.setTextColor(Color.parseColor("#FCA5A5"))
+        padEntered.setLength(0)
+        refreshDots()
+        val d = padDots ?: return
+        d.animate().translationX(dp(14).toFloat()).setDuration(60).withEndAction {
+            d.animate().translationX(-dp(14).toFloat()).setDuration(80).withEndAction {
+                d.animate().translationX(0f).setDuration(60).start()
+            }.start()
+        }.start()
+    }
+
+    private fun padSubmit() {
+        val pin = padEntered.toString()
+        if (padMode == 1) {
+            if (pin.length < 4) {
+                padError("Use at least 4 digits")
+                return
+            }
+            val f = padFirst
+            if (f == null) {
+                padFirst = pin
+                padEntered.setLength(0)
+                padTitle?.text = tr("Confirm your PIN")
+                padMsg?.text = " "
+                refreshDots()
+            } else if (f == pin) {
+                Hub.setPin(pin)
+                val cb = padDone
+                hideLock()
+                cb?.invoke()
+            } else {
+                padFirst = null
+                padTitle?.text = tr("Create a PIN")
+                padError("PINs do not match")
+            }
+        } else {
+            if (Hub.checkPin(pin)) {
+                padWrong = 0
+                val cb = padDone
+                hideLock()
+                cb?.invoke()
+            } else {
+                padWrong++
+                if (padWrong >= 5) {
+                    padWrong = 0
+                    padBlockedUntil = System.currentTimeMillis() + 30000
+                    padError("Too many tries. Wait 30 seconds.")
+                } else {
+                    padError("Wrong PIN")
+                }
+            }
+        }
+    }
+
+    private fun tryBiometric() {
+        if (Build.VERSION.SDK_INT < 28 || !Hub.flag("lockBio", false)) return
+        try {
+            val signal = android.os.CancellationSignal()
+            val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle(tr("Unlock BT Chat"))
+                .setNegativeButton(tr("Use PIN"), mainExecutor) { _, _ -> }
+                .build()
+            prompt.authenticate(signal, mainExecutor, object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                    runOnUiThread {
+                        if (lockView != null && padMode == 0) {
+                            val cb = padDone
+                            hideLock()
+                            cb?.invoke()
+                        }
+                    }
+                }
+            })
+        } catch (e: Exception) {
+        }
+    }
+
     // ================= backup / share app =================
 
     private fun pickZip(code: Int) {
@@ -3348,6 +3706,31 @@ object I18n {
         "This replaces the chats and contacts on this phone with the ones from the backup file." to "اس سے اس فون کی چیٹس اور رابطے بیک اپ فائل والی چیٹس اور رابطوں سے بدل جائیں گے۔",
         "Restore" to "واپس لائیں",
         "Could not prepare the app file." to "ایپ کی فائل تیار نہیں ہو سکی۔",
-        "This app (APK)" to "یہ ایپ (APK)"
+        "This app (APK)" to "یہ ایپ (APK)",
+        "App lock" to "ایپ لاک",
+        "Lock the app with a PIN" to "پن سے ایپ لاک کریں",
+        "Change PIN" to "پن بدلیں",
+        "Auto-lock after" to "خود لاک ہو",
+        "15 seconds" to "15 سیکنڈ بعد",
+        "1 minute" to "1 منٹ بعد",
+        "5 minutes" to "5 منٹ بعد",
+        "30 minutes" to "30 منٹ بعد",
+        "Use fingerprint or face" to "فنگر پرنٹ یا چہرہ استعمال کریں",
+        "Hide message content in notifications" to "نوٹیفکیشن میں میسیج کا مواد چھپائیں",
+        "Block screenshots and hide in recent apps" to "سکرین شاٹ بند کریں اور recent apps میں چھپائیں",
+        "Create a PIN" to "پن بنائیں",
+        "Confirm your PIN" to "پن کی تصدیق کریں",
+        "Enter your PIN" to "اپنا پن لکھیں",
+        "Enter your current PIN" to "موجودہ پن لکھیں",
+        "Use 4 to 6 digits" to "4 سے 6 ہندسے استعمال کریں",
+        "Use at least 4 digits" to "کم از کم 4 ہندسے رکھیں",
+        "PINs do not match" to "پن آپس میں نہیں ملتے",
+        "Wrong PIN" to "غلط پن",
+        "Too many tries. Wait 30 seconds." to "بہت زیادہ کوششیں۔ 30 سیکنڈ انتظار کریں۔",
+        "PIN changed" to "پن بدل گیا",
+        "Unlock BT Chat" to "BT Chat کھولیں",
+        "Use PIN" to "پن استعمال کریں",
+        "Use fingerprint" to "فنگر پرنٹ استعمال کریں",
+        "OK" to "ٹھیک ہے"
     )
 }

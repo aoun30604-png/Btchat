@@ -1470,6 +1470,43 @@ object Hub {
         ui?.onContactsChanged()
     }
 
+    // ---- app lock ----
+    @Volatile var unlockedSession = false
+    @Volatile var lastLeftAt = 0L
+
+    private fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
+
+    private fun unhex(s: String): ByteArray = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+    private fun hashPin(pin: String, salt: ByteArray): ByteArray {
+        val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt, 20000, 256)
+        return javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1").generateSecret(spec).encoded
+    }
+
+    fun hasPin(): Boolean = prefs.contains("pinHash")
+
+    fun pinLen(): Int = prefs.getInt("pinLen", 4)
+
+    fun setPin(pin: String) {
+        val salt = ByteArray(16)
+        java.security.SecureRandom().nextBytes(salt)
+        prefs.edit()
+            .putString("pinSalt", hex(salt))
+            .putString("pinHash", hex(hashPin(pin, salt)))
+            .putInt("pinLen", pin.length)
+            .apply()
+    }
+
+    fun checkPin(pin: String): Boolean {
+        val s = prefs.getString("pinSalt", null) ?: return false
+        val h = prefs.getString("pinHash", null) ?: return false
+        return java.security.MessageDigest.isEqual(unhex(h), hashPin(pin, unhex(s)))
+    }
+
+    fun clearPin() {
+        prefs.edit().remove("pinSalt").remove("pinHash").remove("pinLen").apply()
+    }
+
     // ---- language ----
     fun lang(): String = prefs.getString("lang", "en") ?: "en"
 
@@ -2021,6 +2058,27 @@ object Notif {
 
     fun message(peer: String, name: String, preview: String) {
         try {
+            if (Hub.flag("lockOn", false) && Hub.flag("lockHide", true)) {
+                val s0 = Hub.flag("msgSound")
+                val v0 = Hub.flag("msgVibrate")
+                val hb = builder(msgChannel(s0, v0))
+                    .setSmallIcon(R.drawable.ic_notif)
+                    .setColor(TEAL)
+                    .setContentTitle("BT Chat")
+                    .setContentText(Hub.tr("New message"))
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setContentIntent(openApp(msgId(peer), "peer", peer))
+                if (Build.VERSION.SDK_INT < 26) {
+                    hb.setPriority(Notification.PRIORITY_HIGH)
+                    var dd = 0
+                    if (s0) dd = dd or Notification.DEFAULT_SOUND
+                    if (v0) dd = dd or Notification.DEFAULT_VIBRATE
+                    hb.setDefaults(dd)
+                }
+                nm().notify(msgId(peer), hb.build())
+                return
+            }
             val unread = Hub.db.unreadMsgs(peer, 5)
             val count = Hub.db.unreadCount(peer)
             val sound = Hub.flag("msgSound")
