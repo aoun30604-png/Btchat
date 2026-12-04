@@ -893,6 +893,7 @@ class MainActivity : Activity(), UiListener {
         super.onResume()
         resumed = true
         Hub.ui = this
+        Hub.kick()
         if (leaving) {
             leaving = false
         } else if (lockEnabled() && !locked && Hub.lastLeftAt > 0 &&
@@ -1837,6 +1838,29 @@ class MainActivity : Activity(), UiListener {
         )
         hint.setPadding(dp(16), dp(12), dp(16), dp(8))
         root.addView(hint, lp(M, W))
+
+        val idCard = LinearLayout(this)
+        idCard.orientation = LinearLayout.VERTICAL
+        idCard.background = rounded(surface, 14)
+        idCard.setPadding(dp(14), dp(12), dp(14), dp(12))
+        idCard.addView(label(tr("Your ID") + ": " + Hub.myId, 14f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        idCard.addView(label("Add a friend by the ID shown on their phone (Me tab). Keep BT Chat open on both phones.", 12f, gray).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        val idRow = LinearLayout(this)
+        idRow.gravity = Gravity.CENTER_VERTICAL
+        val idIn = EditText(this)
+        idIn.hint = tr("Friend's ID")
+        idIn.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        idIn.filters = arrayOf<android.text.InputFilter>(android.text.InputFilter.LengthFilter(8))
+        idIn.setTextColor(ink)
+        idIn.setHintTextColor(gray)
+        idIn.background = rounded(pageBg, 12)
+        idIn.setPadding(dp(14), dp(10), dp(14), dp(10))
+        idRow.addView(idIn, lp(0, W, 1f))
+        idRow.addView(btn("Add", teal, Color.WHITE) { addById(idIn.text.toString()) }, lp(W, W).apply { leftMargin = dp(8) })
+        idCard.addView(idRow)
+        root.addView(idCard, lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), dp(8)) })
         val status = label("", 14f, teal)
         status.setPadding(dp(16), 0, dp(16), dp(8))
 
@@ -2167,6 +2191,7 @@ class MainActivity : Activity(), UiListener {
             on && System.currentTimeMillis() < typingUntil -> tr("typing...")
             on -> tr("online")
             mesh -> tr("online via network") + " \u2022 " + Hub.meshHops(chatPeer) + " " + tr("hops")
+            c != null && c.address.isEmpty() -> tr("Searching for this phone...")
             seen > 0 -> tr("last seen") + " " + fmtDay(seen)
             else -> tr("offline")
         }
@@ -3155,6 +3180,27 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
+    private fun addById(text: String) {
+        val id = text.trim()
+        if (id.length != 8 || id.any { !it.isDigit() }) {
+            toast("Enter the 8-digit ID shown on the other phone.")
+            return
+        }
+        if (id == Hub.myId) {
+            toast("That is your own ID.")
+            return
+        }
+        if (Hub.db.contact(id) != null) {
+            showChat(id)
+            return
+        }
+        ensureScanPermission {
+            Hub.addPlaceholder(id)
+            toast("Added. Keep BT Chat open on both phones; connecting...")
+            showChat(id)
+        }
+    }
+
     private fun showMeshPeers() {
         val list = ArrayList<MeshPeer>()
         val now = System.currentTimeMillis()
@@ -3817,6 +3863,14 @@ object I18n {
         "Security code reset. It will be saved again when you next connect." to "سیکیورٹی کوڈ ری سیٹ ہو گیا۔ اگلی بار جڑنے پر دوبارہ محفوظ ہو جائے گا۔",
         "Calls need a direct Bluetooth connection." to "کال کے لیے براہِ راست بلوٹوتھ کنکشن چاہیے۔",
         "Tower mode" to "ٹاور موڈ",
-        "Relaying" to "آگے بھیج رہا ہے"
+        "Relaying" to "آگے بھیج رہا ہے",
+        "Your ID" to "آپ کی ID",
+        "Add a friend by the ID shown on their phone (Me tab). Keep BT Chat open on both phones." to "دوست کے فون پر (Me ٹیب میں) نظر آنے والی ID سے اسے شامل کریں۔ دونوں فونز پر BT Chat کھلی رکھیں۔",
+        "Friend's ID" to "دوست کی ID",
+        "Add" to "شامل کریں",
+        "Enter the 8-digit ID shown on the other phone." to "دوسرے فون پر نظر آنے والی 8 ہندسوں کی ID لکھیں۔",
+        "That is your own ID." to "یہ آپ کی اپنی ID ہے۔",
+        "Added. Keep BT Chat open on both phones; connecting..." to "شامل ہو گیا۔ دونوں فونز پر BT Chat کھلی رکھیں؛ جڑ رہا ہے...",
+        "Searching for this phone..." to "یہ فون ڈھونڈ رہا ہے..."
     )
 }

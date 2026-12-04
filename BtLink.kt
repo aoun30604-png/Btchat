@@ -1240,22 +1240,65 @@ object Hub {
         }
     }
 
+    private val kickLock = java.lang.Object()
+    private val dialing = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val addrLocks = ConcurrentHashMap<String, Any>()
+
+    /** Wakes the connection loops up right now (app opened, Bluetooth turned on, friend added). */
+    fun kick() {
+        synchronized(kickLock) { kickLock.notifyAll() }
+    }
+
+    private fun waitKick(ms: Long) {
+        synchronized(kickLock) {
+            try { kickLock.wait(ms) } catch (_: InterruptedException) { }
+        }
+    }
+
+    private fun dialAsync(d: BluetoothDevice, delayMs: Long) {
+        val addr = d.address
+        if (!dialing.add(addr)) return
+        Thread {
+            try {
+                if (delayMs > 0) Thread.sleep(delayMs)
+                if (!isConnectedTo(addr)) dial(d, false)
+            } catch (_: Exception) {
+            } finally {
+                dialing.remove(addr)
+            }
+        }.start()
+    }
+
+    fun hasPlaceholders(): Boolean = db.contacts().any { it.address.isEmpty() && !it.blocked }
+
+    /** Adds a friend by the ID shown on their phone; the app then looks for that phone. */
+    fun addPlaceholder(id: String) {
+        if (db.contact(id) == null) db.saveContact(Contact(id, id, "", System.currentTimeMillis()))
+        ui?.onContactsChanged()
+        kick()
+    }
+
     private fun dialLoop() {
+        var first = true
         while (true) {
-            Thread.sleep(12000)
+            if (first) {
+                first = false
+                waitKick(1500)
+            } else {
+                waitKick(8000)
+            }
             if (!btReady()) continue
             val a = bt ?: continue
             for (c in db.contacts()) {
                 if (links.containsKey(c.peerId)) continue
-                if (myId >= c.peerId) continue
-                if (c.address.isEmpty()) continue
-                if (c.blocked) continue
+                if (c.address.isEmpty() || c.blocked) continue
                 val d = try {
                     a.getRemoteDevice(c.address)
                 } catch (e: Exception) {
                     continue
                 }
-                dial(d, false)
+                // both phones try; the one with the bigger ID waits a little so they do not collide
+                dialAsync(d, if (myId < c.peerId) 0L else 3000L)
             }
         }
     }
@@ -1265,7 +1308,7 @@ object Hub {
 
     fun dial(d: BluetoothDevice, manual: Boolean): Boolean {
         val a = bt ?: return false
-        synchronized(dialLock) {
+        synchronized(addrLocks.getOrPut(d.address) { Any() }) {
             if (isConnectedTo(d.address)) return true
             if (tryConnect(a, d, false, manual)) return true
             if (manual && tryConnect(a, d, true, manual)) return true
@@ -1330,6 +1373,10 @@ object Hub {
             return
         }
         if (c0 != null && c0.blocked) {
+            h.link.close()
+            return
+        }
+        if (h.link.outgoing && c0 == null && !h.manual && !flag("nearby", false) && !flag("tower", false)) {
             h.link.close()
             return
         }
@@ -1667,15 +1714,23 @@ object Hub {
     }
 
     private fun nearbyLoop() {
+        var first = true
         while (true) {
-            Thread.sleep(45000)
-            if (!flag("nearby", false) || !btReady() || !canScan()) continue
+            if (first) {
+                first = false
+                waitKick(4000)
+            } else {
+                waitKick(if (hasPlaceholders()) 15000L else 40000L)
+            }
+            val searching = hasPlaceholders()
+            if (!(flag("nearby", false) || searching) || !btReady() || !canScan()) continue
+            val window = if (searching) 60000L else 10 * 60 * 1000L
             var tries = 0
             for (d in scanOnce()) {
                 if (tries >= 5) break
                 val addr = d.address
                 val last = failedAt[addr] ?: 0L
-                if (System.currentTimeMillis() - last < 10 * 60 * 1000L) continue
+                if (System.currentTimeMillis() - last < window) continue
                 tries++
                 if (!dial(d, false)) failedAt[addr] = System.currentTimeMillis()
             }
@@ -2891,7 +2946,10 @@ class HubService : Service() {
             override fun onReceive(c: Context, i: Intent) {
                 val st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
                 if (st == BluetoothAdapter.STATE_OFF) Notif.btOff()
-                else if (st == BluetoothAdapter.STATE_ON) Notif.cancelBtOff()
+                else if (st == BluetoothAdapter.STATE_ON) {
+                    Notif.cancelBtOff()
+                    Hub.kick()
+                }
                 updateNotification()
             }
         }
