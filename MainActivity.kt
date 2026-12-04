@@ -282,6 +282,27 @@ class GlyphView(ctx: Context, var kind: Int) : View(ctx) {
                 path.lineTo(6f * u, 13.5f * u)
                 c.drawPath(path, p)
             }
+            6 -> {
+                p.style = Paint.Style.FILL
+                c.drawRoundRect(RectF(2f * u, 6f * u, 16f * u, 18f * u), 3f * u, 3f * u, p)
+                path.moveTo(16f * u, 10f * u)
+                path.lineTo(22f * u, 6.5f * u)
+                path.lineTo(22f * u, 17.5f * u)
+                path.lineTo(16f * u, 14f * u)
+                path.close()
+                c.drawPath(path, p)
+            }
+            7 -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f * u
+                c.drawArc(RectF(5f * u, 4f * u, 19f * u, 18f * u), 200f, 240f, false, p)
+                p.style = Paint.Style.FILL
+                path.moveTo(13f * u, 22f * u)
+                path.lineTo(17f * u, 17f * u)
+                path.lineTo(9.5f * u, 17f * u)
+                path.close()
+                c.drawPath(path, p)
+            }
             else -> {
                 p.style = Paint.Style.FILL
                 path.moveTo(3f * u, 3f * u)
@@ -894,6 +915,10 @@ class MainActivity : Activity(), UiListener {
         resumed = true
         Hub.ui = this
         Hub.kick()
+        if (camPaused) {
+            camPaused = false
+            if (Hub.callState == 3 && Hub.callVideo && camWanted) startCamera()
+        }
         if (leaving) {
             leaving = false
         } else if (lockEnabled() && !locked && Hub.lastLeftAt > 0 &&
@@ -919,6 +944,11 @@ class MainActivity : Activity(), UiListener {
         super.onPause()
         resumed = false
         Hub.lastLeftAt = android.os.SystemClock.elapsedRealtime()
+        if (cam != null) {
+            camPaused = true
+            stopCamera()
+            Hub.setLocalVideo(false)
+        }
         if (recorder != null) finishRecording(false)
         stopPlay()
         if (Hub.ui === this) Hub.ui = null
@@ -1081,6 +1111,14 @@ class MainActivity : Activity(), UiListener {
             askCorePermissions()
             return
         }
+        if (c == 4) {
+            val pp = pendingVideoPeer
+            pendingVideoPeer = null
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                if (pp != null) startCall(pp, true) else if (camWanted) startCamera()
+            }
+            return
+        }
         if (c == 3) {
             val f = scanAfter
             scanAfter = null
@@ -1206,6 +1244,7 @@ class MainActivity : Activity(), UiListener {
     override fun onCallStateChanged() {
         runOnUiThread {
             renderCall()
+            applyVideoUi()
             updateLock()
             refreshCurrent()
         }
@@ -1959,6 +1998,8 @@ class MainActivity : Activity(), UiListener {
         chatStatus = st
         col.addView(st)
         header.addView(col, lp(0, W, 1f))
+        val vidB = iconBtn(6, tealDark, Color.WHITE) { startCall(peer, true) }
+        header.addView(vidB, lp(dp(42), dp(42)).apply { rightMargin = dp(8) })
         val callB = iconBtn(0, green, Color.WHITE) { startCall(peer) }
         header.addView(callB, lp(dp(42), dp(42)).apply { rightMargin = dp(8) })
         val menuB = label("\u22EE", 24f, Color.WHITE)
@@ -2455,7 +2496,9 @@ class MainActivity : Activity(), UiListener {
 
     // ================= calling =================
 
-    private fun startCall(peer: String) {
+    private var pendingVideoPeer: String? = null
+
+    private fun startCall(peer: String, video: Boolean = false) {
         if (!Hub.isOnline(peer)) {
             toast(if (Hub.meshReachable(peer)) "Calls need a direct Bluetooth connection." else "This contact is offline.")
             return
@@ -2465,13 +2508,19 @@ class MainActivity : Activity(), UiListener {
             askPermissions()
             return
         }
-        if (!Hub.call(peer)) toast("Cannot start a call right now.")
+        if (video && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            pendingVideoPeer = peer
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 4)
+            return
+        }
+        if (!Hub.call(peer, video)) toast("Cannot start a call right now.")
     }
 
     private val ticker = object : Runnable {
         override fun run() {
             if (Hub.callState == 3 && Hub.callConnectedAt > 0) {
                 val q = Hub.callQuality()
+                adaptVideo(q)
                 val bars = if (q >= 3) "\u2582\u2584\u2586" else if (q == 2) "\u2582\u2584" else "\u2582"
                 callTimerTv?.text = fmtDur((System.currentTimeMillis() - Hub.callConnectedAt) / 1000) +
                     "   " + tr("Signal") + " " + bars + (if (q <= 1) "  " + tr("Weak signal") else "")
@@ -2488,10 +2537,10 @@ class MainActivity : Activity(), UiListener {
         b.background = circle(bg)
         val gl = GlyphView(this, kind)
         gl.tint = fg
-        b.addView(gl, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        b.addView(gl, FrameLayout.LayoutParams(dp(if (Hub.callVideo) 26 else 30), dp(if (Hub.callVideo) 26 else 30), Gravity.CENTER))
         b.setOnClickListener { click() }
-        col.addView(b, lp(dp(68), dp(68)))
-        col.addView(label(caption, 13f, Color.WHITE).apply { setPadding(0, dp(8), 0, 0) })
+        col.addView(b, lp(dp(callSize()), dp(callSize())))
+        col.addView(label(caption, if (Hub.callVideo) 11f else 13f, Color.WHITE).apply { setPadding(0, dp(8), 0, 0) })
         return col
     }
 
@@ -2544,6 +2593,10 @@ class MainActivity : Activity(), UiListener {
                 callView = null
             }
             handler.removeCallbacks(ticker)
+            stopCamera()
+            camInit = false
+            camWanted = false
+            gotFrame = false
             allowOverLock(false)
             speakerOn = false
             muted = false
@@ -2565,6 +2618,16 @@ class MainActivity : Activity(), UiListener {
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(Color.parseColor("#042F2E"), Color.parseColor("#0F766E"))
         )
+        gotFrame = false
+        remoteIv = null
+        localIv = null
+        if (Hub.callVideo && st == 3) {
+            val riv = ImageView(this)
+            riv.scaleType = ImageView.ScaleType.CENTER_CROP
+            riv.visibility = View.GONE
+            remoteIv = riv
+            v.addView(riv, FrameLayout.LayoutParams(M, M))
+        }
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
 
@@ -2578,41 +2641,61 @@ class MainActivity : Activity(), UiListener {
         })
         val stTv = label(
             when (st) {
-                1 -> "Calling..."
-                2 -> "Incoming call"
+                1 -> if (Hub.callVideo) "Video calling..." else "Calling..."
+                2 -> if (Hub.callVideo) "Incoming video call" else "Incoming call"
                 else -> "Connected"
             }, 16f, tealLight
         )
         callTimerTv = stTv
         top.addView(stTv)
+        callTop = top
         col.addView(top, lp(M, 0, 1f))
 
         val controls = LinearLayout(this)
         controls.gravity = Gravity.CENTER
-        controls.setPadding(dp(20), 0, dp(20), dp(56))
+        controls.setPadding(dp(if (Hub.callVideo) 8 else 20), 0, dp(if (Hub.callVideo) 8 else 20), dp(40))
+        if (Hub.callVideo && st == 3) controls.setBackgroundColor(Color.parseColor("#66000000"))
         val dim = Color.parseColor("#33FFFFFF")
         if (st == 2) {
             controls.addView(callAction(1, "Decline", red, Color.WHITE) { Hub.hangup() })
             controls.addView(View(this), lp(dp(70), dp(1)))
-            controls.addView(callAction(0, "Accept", green, Color.WHITE) { Hub.acceptCall() })
+            controls.addView(callAction(if (Hub.callVideo) 6 else 0, "Accept", green, Color.WHITE) { Hub.acceptCall() })
         } else {
             controls.addView(callAction(2, if (muted) "Muted" else "Mute", if (muted) Color.WHITE else dim, if (muted) ink else Color.WHITE) {
                 muted = Hub.toggleMute()
                 lastCallState = -1
                 renderCall()
             })
-            controls.addView(View(this), lp(dp(28), dp(1)))
+            controls.addView(View(this), lp(dp(callGap()), dp(1)))
             controls.addView(callAction(3, if (speakerOn) "Speaker on" else "Speaker", if (speakerOn) Color.WHITE else dim, if (speakerOn) ink else Color.WHITE) {
                 speakerOn = !speakerOn
                 Hub.setSpeaker(speakerOn)
                 lastCallState = -1
                 renderCall()
             })
-            controls.addView(View(this), lp(dp(28), dp(1)))
+            controls.addView(View(this), lp(dp(callGap()), dp(1)))
+            if (Hub.callVideo) {
+                controls.addView(callAction(6, if (camOn) "Camera on" else "Camera", if (camOn) Color.WHITE else dim, if (camOn) ink else Color.WHITE) { toggleCamera() })
+                controls.addView(View(this), lp(dp(callGap()), dp(1)))
+                controls.addView(callAction(7, "Flip", dim, Color.WHITE) { flipCamera() })
+                controls.addView(View(this), lp(dp(callGap()), dp(1)))
+            }
             controls.addView(callAction(1, "End", red, Color.WHITE) { Hub.hangup() })
         }
         col.addView(controls, lp(M, W))
         v.addView(col, FrameLayout.LayoutParams(M, M))
+        if (Hub.callVideo && st == 3) {
+            val liv = ImageView(this)
+            liv.scaleType = ImageView.ScaleType.CENTER_CROP
+            liv.background = rounded(Color.parseColor("#33000000"), 14)
+            liv.outlineProvider = ViewOutlineProvider.BACKGROUND
+            liv.clipToOutline = true
+            liv.visibility = View.GONE
+            localIv = liv
+            val llp = FrameLayout.LayoutParams(dp(96), dp(128), Gravity.TOP or Gravity.END)
+            llp.setMargins(0, dp(48), dp(14), 0)
+            v.addView(liv, llp)
+        }
         frame.addView(v, FrameLayout.LayoutParams(M, M))
         callView = v
         v.alpha = 0f
@@ -2622,6 +2705,14 @@ class MainActivity : Activity(), UiListener {
         if (st == 3) {
             handler.removeCallbacks(ticker)
             handler.post(ticker)
+            if (Hub.callVideo) {
+                if (!camInit) {
+                    camInit = true
+                    camWanted = true
+                }
+                if (camWanted) startCamera()
+                applyVideoUi()
+            }
         }
     }
 
@@ -2889,6 +2980,212 @@ class MainActivity : Activity(), UiListener {
         if (v != null) frame.removeView(v)
         statusView = null
         refreshHome()
+    }
+
+    // ================= video call =================
+
+    @Volatile private var cam: android.hardware.Camera? = null
+    private var camThread: android.os.HandlerThread? = null
+    private var camHandler: Handler? = null
+    private var camOn = false
+    private var camFront = true
+    private var camWanted = false
+    private var camInit = false
+    private var camPaused = false
+    private var camW = 320
+    private var camH = 240
+    private var vq = 40
+    private var lastSent = 0L
+    private var previewCount = 0
+    private var gotFrame = false
+    private var remoteIv: ImageView? = null
+    private var localIv: ImageView? = null
+    private var callTop: View? = null
+    @Volatile private var latestRemote: Bitmap? = null
+    @Volatile private var latestLocal: Bitmap? = null
+    private val remotePosted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val localPosted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun callSize() = if (Hub.callVideo) 54 else 68
+    private fun callGap() = if (Hub.callVideo) 10 else 28
+
+    private fun adaptVideo(q: Int) {
+        vq = if (q >= 3) (vq + 4).coerceAtMost(55) else if (q <= 1) (vq - 10).coerceAtLeast(22) else vq
+    }
+
+    private fun applyVideoUi() {
+        val showRemote = Hub.callState == 3 && Hub.callVideo && Hub.remoteVideoOn && gotFrame
+        remoteIv?.visibility = if (showRemote) View.VISIBLE else View.GONE
+        callTop?.visibility = if (showRemote) View.GONE else View.VISIBLE
+        localIv?.visibility = if (camOn && Hub.callState == 3) View.VISIBLE else View.GONE
+    }
+
+    private fun rotated(jpeg: ByteArray, rot: Int): Bitmap? {
+        val b0 = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+        if (rot == 0) return b0
+        val mx = android.graphics.Matrix()
+        mx.postRotate(rot.toFloat())
+        return Bitmap.createBitmap(b0, 0, 0, b0.width, b0.height, mx, true)
+    }
+
+    override fun onVideoFrame(jpeg: ByteArray, rot: Int) {
+        if (Hub.callState != 3) return
+        try {
+            val b = rotated(jpeg, rot) ?: return
+            latestRemote = b
+            if (remotePosted.compareAndSet(false, true)) {
+                runOnUiThread {
+                    remotePosted.set(false)
+                    val x = latestRemote
+                    if (x != null) {
+                        remoteIv?.setImageBitmap(x)
+                        if (!gotFrame) {
+                            gotFrame = true
+                            applyVideoUi()
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showLocal(jpeg: ByteArray, rot: Int) {
+        try {
+            val b = rotated(jpeg, rot) ?: return
+            latestLocal = b
+            if (localPosted.compareAndSet(false, true)) {
+                runOnUiThread {
+                    localPosted.set(false)
+                    val x = latestLocal
+                    val iv = localIv
+                    if (x != null && iv != null) {
+                        iv.scaleX = if (camFront) -1f else 1f
+                        iv.setImageBitmap(x)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startCamera() {
+        if (cam != null || camThread != null) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 4)
+            return
+        }
+        val th = android.os.HandlerThread("btcam")
+        th.start()
+        val h = Handler(th.looper)
+        camThread = th
+        camHandler = h
+        h.post {
+            try {
+                val info = android.hardware.Camera.CameraInfo()
+                var id = 0
+                for (i in 0 until android.hardware.Camera.getNumberOfCameras()) {
+                    android.hardware.Camera.getCameraInfo(i, info)
+                    if ((info.facing == android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT) == camFront) {
+                        id = i
+                        break
+                    }
+                }
+                android.hardware.Camera.getCameraInfo(id, info)
+                val c = android.hardware.Camera.open(id)
+                val p = c.parameters
+                var best = p.supportedPreviewSizes[0]
+                for (sz in p.supportedPreviewSizes) {
+                    if (abs(sz.width - 224) + abs(sz.height - 168) < abs(best.width - 224) + abs(best.height - 168)) best = sz
+                }
+                p.setPreviewSize(best.width, best.height)
+                p.previewFormat = android.graphics.ImageFormat.NV21
+                c.parameters = p
+                camW = best.width
+                camH = best.height
+                c.setPreviewTexture(android.graphics.SurfaceTexture(10))
+                val rot = info.orientation
+                c.setPreviewCallback { data, _ -> onCamFrame(data, rot) }
+                c.startPreview()
+                cam = c
+                runOnUiThread {
+                    camOn = true
+                    Hub.setLocalVideo(true)
+                    lastCallState = -1
+                    renderCall()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    toast("Could not start the camera.")
+                    camWanted = false
+                    Hub.setLocalVideo(false)
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun stopCamera() {
+        val h = camHandler
+        val t = camThread
+        camOn = false
+        if (h == null || t == null) {
+            cam = null
+            return
+        }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        h.post {
+            try {
+                cam?.setPreviewCallback(null)
+                cam?.stopPreview()
+                cam?.release()
+            } catch (_: Exception) {
+            }
+            cam = null
+            latch.countDown()
+        }
+        try { latch.await(1000, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) { }
+        t.quitSafely()
+        camThread = null
+        camHandler = null
+    }
+
+    private fun onCamFrame(data: ByteArray, rot: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastSent < 60) return
+        lastSent = now
+        try {
+            val out = java.io.ByteArrayOutputStream(8192)
+            android.graphics.YuvImage(data, android.graphics.ImageFormat.NV21, camW, camH, null)
+                .compressToJpeg(android.graphics.Rect(0, 0, camW, camH), vq, out)
+            val jpg = out.toByteArray()
+            Hub.sendVideo(jpg, rot)
+            previewCount++
+            if (previewCount % 2 == 0) showLocal(jpg, rot)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toggleCamera() {
+        if (cam != null) {
+            camWanted = false
+            stopCamera()
+            Hub.setLocalVideo(false)
+        } else {
+            camWanted = true
+            startCamera()
+        }
+        lastCallState = -1
+        renderCall()
+    }
+
+    private fun flipCamera() {
+        camFront = !camFront
+        if (cam != null) {
+            stopCamera()
+            startCamera()
+        }
     }
 
     // ================= app lock =================
@@ -3622,6 +3919,7 @@ class MainActivity : Activity(), UiListener {
     override fun onDestroy() {
         super.onDestroy()
         if (recorder != null) finishRecording(false)
+        stopCamera()
         stopPlay()
         stopRing()
         handler.removeCallbacks(ticker)
@@ -3871,6 +4169,12 @@ object I18n {
         "Enter the 8-digit ID shown on the other phone." to "دوسرے فون پر نظر آنے والی 8 ہندسوں کی ID لکھیں۔",
         "That is your own ID." to "یہ آپ کی اپنی ID ہے۔",
         "Added. Keep BT Chat open on both phones; connecting..." to "شامل ہو گیا۔ دونوں فونز پر BT Chat کھلی رکھیں؛ جڑ رہا ہے...",
-        "Searching for this phone..." to "یہ فون ڈھونڈ رہا ہے..."
+        "Searching for this phone..." to "یہ فون ڈھونڈ رہا ہے...",
+        "Video calling..." to "ویڈیو کال ہو رہی ہے...",
+        "Incoming video call" to "ویڈیو کال آ رہی ہے",
+        "Camera" to "کیمرہ",
+        "Camera on" to "کیمرہ آن",
+        "Flip" to "پلٹیں",
+        "Could not start the camera." to "کیمرہ شروع نہیں ہو سکا۔"
     )
 }

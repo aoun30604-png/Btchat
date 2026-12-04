@@ -70,6 +70,8 @@ val APP_UUID: UUID = UUID.fromString("8ce255c0-200a-11e0-ac64-0800200c9a66")
 interface LinkEvents {
     fun onHello(id: String, name: String, pub: ByteArray, salt: ByteArray)
     fun onMesh(bytes: ByteArray)
+    fun onVideo(jpeg: ByteArray, rot: Int)
+    fun onVideoState(on: Boolean)
     fun onAnnounce(bytes: ByteArray)
     fun onText(id: Long, text: String, replyId: Long, replyText: String)
     fun onTyping()
@@ -93,6 +95,7 @@ interface UiListener {
     fun onNote(text: String)
     fun onTyping(peerId: String)
     fun onStatusChanged()
+    fun onVideoFrame(jpeg: ByteArray, rot: Int)
     fun isViewing(peerId: String): Boolean
 }
 
@@ -156,6 +159,30 @@ class BtLink(
             encOn = true
             Unit
         }
+    }
+
+    @Volatile var videoCall = false
+    private val vexec = Executors.newSingleThreadExecutor()
+    private val videoBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Video frames are dropped when the link is still busy, so audio stays smooth. */
+    fun sendVideoFrame(jpeg: ByteArray, rot: Int) {
+        if (!videoBusy.compareAndSet(false, true)) return
+        vexec.execute {
+            try {
+                val bb = ByteBuffer.allocate(3 + jpeg.size)
+                bb.put(0.toByte())
+                bb.putShort(rot.toShort())
+                bb.put(jpeg)
+                send(20, bb.array())
+            } finally {
+                videoBusy.set(false)
+            }
+        }
+    }
+
+    fun sendVideoState(on: Boolean) {
+        writer.execute { send(3, byteArrayOf(if (on) 4 else 5)) }
     }
 
     fun sendMesh(b: ByteArray) {
@@ -287,14 +314,16 @@ class BtLink(
 
     private fun setState(s: Int) {
         state = s
+        if (s == 0) videoCall = false
         ev.onCallState(s)
     }
 
     @Synchronized
-    fun requestCall() {
+    fun requestCall(video: Boolean = false) {
         if (state == 0) {
+            videoCall = video
             setState(1)
-            send(3, byteArrayOf(1))
+            send(3, byteArrayOf(if (video) 6 else 1))
         }
     }
 
@@ -319,7 +348,20 @@ class BtLink(
     @Synchronized
     private fun handleCall(c: Int) {
         when (c) {
-            1 -> if (state == 0) setState(2) else send(3, byteArrayOf(0))
+            1 -> if (state == 0) {
+                videoCall = false
+                setState(2)
+            } else {
+                send(3, byteArrayOf(0))
+            }
+            6 -> if (state == 0) {
+                videoCall = true
+                setState(2)
+            } else {
+                send(3, byteArrayOf(0))
+            }
+            4 -> ev.onVideoState(true)
+            5 -> ev.onVideoState(false)
             2 -> if (state == 1) {
                 setState(3)
                 startAudio()
@@ -481,6 +523,7 @@ class BtLink(
                     8 -> parseHello(d)
                     14 -> ev.onMesh(d)
                     15 -> ev.onAnnounce(d)
+                    20 -> if (n >= 4) ev.onVideo(d.copyOfRange(3, n), ((d[1].toInt() and 0xFF) shl 8) or (d[2].toInt() and 0xFF))
                 }
             }
         } catch (_: IOException) {
@@ -572,6 +615,7 @@ class BtLink(
         }
         incoming.clear()
         writer.shutdown()
+        vexec.shutdown()
         try { socket.close() } catch (_: IOException) { }
         ev.onClosed()
     }
@@ -985,6 +1029,14 @@ class LinkHandler : LinkEvents {
         if (peerId.isNotEmpty()) Hub.onMesh(this, bytes)
     }
 
+    override fun onVideo(jpeg: ByteArray, rot: Int) {
+        if (peerId.isNotEmpty()) Hub.onVideo(this, jpeg, rot)
+    }
+
+    override fun onVideoState(on: Boolean) {
+        if (peerId.isNotEmpty()) Hub.onVideoState(this, on)
+    }
+
     override fun onAnnounce(bytes: ByteArray) {
         if (peerId.isNotEmpty()) Hub.onAnnounce(this, bytes)
     }
@@ -1058,6 +1110,8 @@ object Hub {
     @Volatile var callState = 0
     @Volatile var callConnectedAt = 0L
     @Volatile var callOutgoing = false
+    @Volatile var callVideo = false
+    @Volatile var remoteVideoOn = false
     @Volatile private var callRejected = false
 
     fun newId(): Long = idGen.incrementAndGet()
@@ -2366,11 +2420,34 @@ object Hub {
 
     // ---- calls ----
 
-    fun call(peer: String): Boolean {
+    fun call(peer: String, video: Boolean = false): Boolean {
         if (callState != 0) return false
         val l = links[peer] ?: return false
-        l.requestCall()
+        callVideo = video
+        l.requestCall(video)
         return true
+    }
+
+    fun sendVideo(jpeg: ByteArray, rot: Int) {
+        if (callState != 3 || !callVideo) return
+        val p = callPeer ?: return
+        links[p]?.sendVideoFrame(jpeg, rot)
+    }
+
+    fun setLocalVideo(on: Boolean) {
+        val p = callPeer ?: return
+        links[p]?.sendVideoState(on)
+    }
+
+    fun onVideo(h: LinkHandler, jpeg: ByteArray, rot: Int) {
+        if (callPeer == h.peerId) ui?.onVideoFrame(jpeg, rot)
+    }
+
+    fun onVideoState(h: LinkHandler, on: Boolean) {
+        if (callPeer == h.peerId) {
+            remoteVideoOn = on
+            ui?.onCallStateChanged()
+        }
     }
 
     fun acceptCall() {
@@ -2401,6 +2478,7 @@ object Hub {
                 callOutgoing = true
                 callConnectedAt = 0L
                 callRejected = false
+                callVideo = h.link.videoCall
             } else if (st == 2) {
                 val cp = callPeer
                 if (cp != null && cp != h.peerId) {
@@ -2411,10 +2489,12 @@ object Hub {
                     callOutgoing = false
                     callConnectedAt = 0L
                     callRejected = false
+                    callVideo = h.link.videoCall
                 }
             } else if (st == 3) {
                 callState = 3
                 callConnectedAt = System.currentTimeMillis()
+                remoteVideoOn = callVideo
             } else {
                 if (callPeer == h.peerId) {
                     active = true
@@ -2476,6 +2556,8 @@ object Hub {
         callState = 0
         callConnectedAt = 0L
         callRejected = false
+        callVideo = false
+        remoteVideoOn = false
         ui?.onCallsChanged()
     }
 }
