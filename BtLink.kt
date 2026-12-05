@@ -18,7 +18,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Typeface
@@ -691,7 +696,7 @@ class Status(
 
 class CallLog(val cid: Long, val peerId: String, val name: String, val dir: Int, val ts: Long, val dur: Long)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 5) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 6) {
     override fun onCreate(d: SQLiteDatabase) {
         d.execSQL(
             "CREATE TABLE contacts(peerId TEXT PRIMARY KEY, name TEXT, address TEXT, lastSeen INTEGER, " +
@@ -704,6 +709,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 5) {
         )
         d.execSQL("CREATE TABLE calls(cid INTEGER PRIMARY KEY AUTOINCREMENT, peerId TEXT, name TEXT, dir INTEGER, ts INTEGER, dur INTEGER)")
         createStatusTables(d)
+        createKb(d)
+    }
+
+    private fun createKb(d: SQLiteDatabase) {
+        d.execSQL("CREATE TABLE IF NOT EXISTS kb(id INTEGER PRIMARY KEY AUTOINCREMENT, q TEXT, a TEXT)")
     }
 
     private fun createStatusTables(d: SQLiteDatabase) {
@@ -731,6 +741,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 5) {
         }
         if (o < 5) {
             d.execSQL("ALTER TABLE contacts ADD COLUMN pub TEXT")
+        }
+        if (o < 6) {
+            createKb(d)
         }
     }
 
@@ -904,6 +917,36 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 5) {
             "SELECT $cols FROM msgs WHERE peerId=? AND mine=0 AND unread=1 ORDER BY ts DESC LIMIT " + limit, arrayOf(peer)
         ).use { c ->
             while (c.moveToNext()) out.add(readMsg(c))
+        }
+        return out
+    }
+
+    fun kbAdd(q: String, a: String) {
+        val v = ContentValues()
+        v.put("q", q)
+        v.put("a", a)
+        writableDatabase.insert("kb", null, v)
+    }
+
+    fun kbCount(): Int {
+        var n = 0
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM kb", null).use { c ->
+            if (c.moveToFirst()) n = c.getInt(0)
+        }
+        return n
+    }
+
+    fun kbSearch(words: List<String>): ArrayList<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        if (words.isEmpty()) return out
+        val cond = words.joinToString(" OR ") { "q LIKE ? OR a LIKE ?" }
+        val args = ArrayList<String>()
+        for (w in words) {
+            args.add("%" + w + "%")
+            args.add("%" + w + "%")
+        }
+        readableDatabase.rawQuery("SELECT q, a FROM kb WHERE " + cond + " LIMIT 300", args.toTypedArray()).use { c ->
+            while (c.moveToNext()) out.add(Pair(c.getString(0) ?: "", c.getString(1) ?: ""))
         }
         return out
     }
@@ -1607,6 +1650,73 @@ object Hub {
         }
     }
 
+    fun kbBest(low: String): String? {
+        val ws = low.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }.distinct().take(6)
+        if (ws.isEmpty()) return null
+        val rows = db.kbSearch(ws)
+        var best: String? = null
+        var bestScore = 0
+        for ((q, a) in rows) {
+            val ql = q.lowercase()
+            val al = a.lowercase()
+            var sc = 0
+            for (w in ws) {
+                if (ql.contains(w)) sc += 3
+                if (al.contains(w)) sc += 1
+            }
+            if (sc > bestScore) {
+                bestScore = sc
+                best = a
+            }
+        }
+        val r = best ?: return null
+        if (bestScore < 3) return null
+        return if (r.length > 700) r.substring(0, 700) + "\u2026" else r
+    }
+
+    /** Reads a text file: lines like "question | answer", or paragraphs separated by blank lines. */
+    fun kbImport(uri: Uri): Int {
+        val ins = app.contentResolver.openInputStream(uri) ?: return 0
+        val text = ins.use { String(it.readBytes(), Charsets.UTF_8) }
+        var n = 0
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            for (para in text.split(Regex("\\r?\\n\\s*\\r?\\n"))) {
+                val t = para.trim()
+                if (t.isEmpty()) continue
+                var handled = false
+                for (line in t.lines()) {
+                    val idx = line.indexOf('|')
+                    if (idx > 0 && idx < line.length - 1) {
+                        db.kbAdd(line.substring(0, idx).trim(), line.substring(idx + 1).trim())
+                        n++
+                        handled = true
+                    }
+                }
+                if (!handled) {
+                    db.kbAdd(t.take(120), t)
+                    n++
+                }
+            }
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+        return n
+    }
+
+    private fun aiPost(r: Msg) {
+        db.saveMsg(r)
+        if (ui?.isViewing(AI_ID) == true) markRead(AI_ID)
+        else if (!flag("tower", false)) {
+            val label = if (r.isFile) "\uD83D\uDDBC " + tr("Picture") else r.text
+            Notif.message(AI_ID, "FSA AI", label)
+        }
+        ui?.onContactsChanged()
+        ui?.onMessagesChanged(AI_ID)
+    }
+
     private fun aiChat(text: String, reply: Msg?) {
         val m = Msg(newId(), true, text)
         m.peerId = AI_ID
@@ -1620,16 +1730,51 @@ object Hub {
         Thread {
             try {
                 ui?.onTyping(AI_ID)
+                val low = text.trim().lowercase()
+                val ur = lang() == "ur" || low.any { it in '\u0600'..'\u06FF' }
                 Thread.sleep(500L + (text.length * 15L).coerceAtMost(900L))
-                val ans = FsaAi.answer(text, lang(), app)
+                val learn = Regex("^(learn|teach|سیکھو|یاد رکھو)\\s*[:：]\\s*(.+?)\\s*(=>|=|\\|)\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(text.trim())
+                if (learn != null) {
+                    db.kbAdd(learn.groupValues[2].trim(), learn.groupValues[4].trim())
+                    val r = Msg(newId(), false, if (ur) "سیکھ لیا! اب مجھے " + db.kbCount() + " چیزیں یاد ہیں جو آپ نے سکھائیں۔" else "Learned! I now remember " + db.kbCount() + " things you taught me.")
+                    r.peerId = AI_ID
+                    r.unread = true
+                    aiPost(r)
+                    return@Thread
+                }
+                if (ImageGen.isRequest(low)) {
+                    val bmp = ImageGen.render(text)
+                    if (bmp != null) {
+                        val dir = receivedDir(app)
+                        dir.mkdirs()
+                        val f = File(dir, "ai_" + System.currentTimeMillis() + ".jpg")
+                        FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                        bmp.recycle()
+                        val im = Msg(newId(), false, "")
+                        im.peerId = AI_ID
+                        im.isFile = true
+                        im.fileName = "FSA-AI-picture.jpg"
+                        im.fileSize = f.length()
+                        im.fileKind = 1
+                        im.progress = 100
+                        im.path = f.absolutePath
+                        im.unread = true
+                        aiPost(im)
+                        return@Thread
+                    }
+                    if (low.contains("draw") || low.contains("ڈرا") || low.contains("تصویر") || low.contains("image") || low.contains("picture")) {
+                        val r = Msg(newId(), false, ImageGen.let { FsaAi.drawHelp(ur) })
+                        r.peerId = AI_ID
+                        r.unread = true
+                        aiPost(r)
+                        return@Thread
+                    }
+                }
+                val ans = FsaAi.answer(text, lang(), app) { kbBest(it) }
                 val r = Msg(newId(), false, ans)
                 r.peerId = AI_ID
                 r.unread = true
-                db.saveMsg(r)
-                if (ui?.isViewing(AI_ID) == true) markRead(AI_ID)
-                else if (!flag("tower", false)) Notif.message(AI_ID, "FSA AI", ans)
-                ui?.onContactsChanged()
-                ui?.onMessagesChanged(AI_ID)
+                aiPost(r)
             } catch (_: Exception) {
             }
         }.start()
@@ -2619,6 +2764,308 @@ object Hub {
 }
 
 
+// ======================= FSA AI picture maker (draws simple scenes instantly on the phone) =======================
+
+object ImageGen {
+    private val rnd = java.util.Random()
+    private val triggers = listOf(
+        "draw", "image", "picture", "generate", "banao", "bana do", "bana de", "photo of", "pic of", "design",
+        "poster", "wallpaper", "تصویر", "ڈرا", "بنا", "پوسٹر", "نقشہ"
+    )
+
+    fun isRequest(low: String): Boolean = triggers.any { low.contains(it) }
+
+    private fun has(low: String, vararg k: String): Boolean = k.any { low.contains(it) }
+
+    private fun star(c: Canvas, p: Paint, cx: Float, cy: Float, r: Float, rot: Float) {
+        val path = Path()
+        for (i in 0 until 10) {
+            val rad = if (i % 2 == 0) r else r * 0.4f
+            val a = Math.toRadians((-90 + i * 36 + rot).toDouble())
+            val x = cx + (rad * Math.cos(a)).toFloat()
+            val y = cy + (rad * Math.sin(a)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        c.drawPath(path, p)
+    }
+
+    private fun flag(w: Int, h: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = Color.parseColor("#E5E7EB")
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        val fw = w * 0.92f
+        val fh = fw * 2f / 3f
+        val left = (w - fw) / 2f
+        val top = (h - fh) / 2f
+        p.color = Color.parseColor("#01411C")
+        c.drawRect(left, top, left + fw, top + fh, p)
+        p.color = Color.WHITE
+        c.drawRect(left, top, left + fw / 4f, top + fh, p)
+        val cx = left + fw * 0.625f
+        val cy = top + fh / 2f
+        val r = fh * 0.3f
+        val outer = Path()
+        outer.addCircle(cx, cy, r, Path.Direction.CW)
+        val inner = Path()
+        inner.addCircle(cx + r * 0.3f, cy - r * 0.1f, r * 0.8f, Path.Direction.CW)
+        outer.op(inner, Path.Op.DIFFERENCE)
+        c.drawPath(outer, p)
+        star(c, p, cx + r * 0.55f, cy - r * 0.45f, r * 0.34f, 18f)
+        return bmp
+    }
+
+    private fun poster(text: String, w: Int, h: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val palette = arrayOf(
+            intArrayOf(Color.parseColor("#0F766E"), Color.parseColor("#134E4A")),
+            intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#1E1B4B")),
+            intArrayOf(Color.parseColor("#F97316"), Color.parseColor("#9A3412")),
+            intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1E3A8A")),
+            intArrayOf(Color.parseColor("#DB2777"), Color.parseColor("#831843"))
+        )
+        val pal = palette[(text.hashCode() and 0x7fffffff) % palette.size]
+        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), pal, null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = null
+        p.color = Color.argb(35, 255, 255, 255)
+        for (i in 0 until 7) c.drawCircle(rnd.nextFloat() * w, rnd.nextFloat() * h, 60f + rnd.nextFloat() * 160f, p)
+        val tp = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+        tp.color = Color.WHITE
+        tp.typeface = Typeface.DEFAULT_BOLD
+        tp.textSize = if (text.length < 22) 110f else if (text.length < 45) 84f else 62f
+        val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, tp, w - 160)
+            .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).build()
+        c.save()
+        c.translate(80f, (h - layout.height) / 2f)
+        layout.draw(c)
+        c.restore()
+        p.color = Color.argb(150, 255, 255, 255)
+        p.textSize = 28f
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText("FSA AI", w - 40f, h - 40f, p)
+        return bmp
+    }
+
+    /** Returns a picture for simple requests, or null when the request is not something it can draw. */
+    fun render(text: String): Bitmap? {
+        val low = text.lowercase()
+        val w = 1024
+        val h = 1024
+        if (has(low, "pakistan flag", "flag of pakistan", "پاکستان کا جھنڈا", "پاکستانی جھنڈا", "پرچم")) return flag(w, h)
+        val quoted = Regex("[\"\u201C\u201D]([^\"\u201C\u201D]{1,90})[\"\u201C\u201D]").find(text)
+        if (quoted != null) return poster(quoted.groupValues[1], w, h)
+
+        val night = has(low, "night", "moon", "stars", "رات", "چاند", "ستارے")
+        val sunset = has(low, "sunset", "sunrise", "dawn", "evening", "شام", "غروب", "طلوع")
+        val sea = has(low, "sea", "ocean", "beach", "wave", "river", "سمندر", "ساحل", "دریا")
+        val mount = has(low, "mountain", "hill", "valley", "پہاڑ")
+        val forest = has(low, "forest", "tree", "jungle", "درخت", "جنگل")
+        val house = has(low, "house", "home", "گھر", "مکان")
+        val flower = has(low, "flower", "rose", "پھول", "گلاب")
+        val boat = has(low, "boat", "ship", "کشتی")
+        val generic = has(low, "landscape", "nature", "scene", "sky", "منظر", "آسمان", "کدرتی")
+        val abstract = has(low, "pattern", "abstract", "gradient", "background", "wallpaper", "رنگ")
+        if (!(night || sunset || sea || mount || forest || house || flower || boat || generic || abstract)) return null
+
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val W = w.toFloat()
+        val H = h.toFloat()
+
+        if (abstract && !(night || sunset || sea || mount || forest || house || flower || boat)) {
+            val cols = intArrayOf(
+                Color.parseColor("#0F766E"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"), Color.parseColor("#F97316")
+            )
+            p.shader = LinearGradient(0f, 0f, W, H, cols, null, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, W, H, p)
+            p.shader = null
+            for (i in 0 until 14) {
+                p.color = Color.argb(30 + rnd.nextInt(50), 255, 255, 255)
+                c.drawCircle(rnd.nextFloat() * W, rnd.nextFloat() * H, 40f + rnd.nextFloat() * 220f, p)
+            }
+            return bmp
+        }
+
+        val horizon = H * 0.62f
+        val skyCols = if (night) intArrayOf(Color.parseColor("#050816"), Color.parseColor("#1E3A8A"), Color.parseColor("#312E81"))
+        else if (sunset) intArrayOf(Color.parseColor("#3B1D6E"), Color.parseColor("#F97316"), Color.parseColor("#FDE68A"))
+        else intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#60A5FA"), Color.parseColor("#DBEAFE"))
+        p.shader = LinearGradient(0f, 0f, 0f, horizon, skyCols, null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, W, horizon, p)
+        p.shader = null
+
+        if (night) {
+            p.color = Color.WHITE
+            for (i in 0 until 90) {
+                p.alpha = 90 + rnd.nextInt(160)
+                c.drawCircle(rnd.nextFloat() * W, rnd.nextFloat() * horizon * 0.9f, 1f + rnd.nextFloat() * 2.6f, p)
+            }
+            p.alpha = 255
+            p.shader = RadialGradient(W * 0.75f, H * 0.18f, H * 0.2f,
+                intArrayOf(Color.argb(120, 254, 243, 199), Color.argb(0, 254, 243, 199)), null, Shader.TileMode.CLAMP)
+            c.drawCircle(W * 0.75f, H * 0.18f, H * 0.2f, p)
+            p.shader = null
+            p.color = Color.parseColor("#FEF3C7")
+            c.drawCircle(W * 0.75f, H * 0.18f, H * 0.07f, p)
+        } else {
+            val sx = if (sunset) W * 0.5f else W * 0.8f
+            val sy = if (sunset) horizon - H * 0.02f else H * 0.15f
+            p.shader = RadialGradient(sx, sy, H * 0.28f,
+                intArrayOf(Color.argb(150, 253, 224, 71), Color.argb(0, 253, 224, 71)), null, Shader.TileMode.CLAMP)
+            c.drawCircle(sx, sy, H * 0.28f, p)
+            p.shader = null
+            p.color = if (sunset) Color.parseColor("#FDBA74") else Color.parseColor("#FDE047")
+            c.drawCircle(sx, sy, H * (if (sunset) 0.1f else 0.07f), p)
+            p.color = Color.argb(200, 255, 255, 255)
+            for (k in 0 until 3) {
+                val cx = W * (0.15f + 0.3f * k) + rnd.nextFloat() * 60f
+                val cy = H * (0.12f + 0.08f * k)
+                c.drawOval(RectF(cx - 110f, cy - 34f, cx + 110f, cy + 34f), p)
+                c.drawOval(RectF(cx - 60f, cy - 58f, cx + 60f, cy + 10f), p)
+            }
+        }
+
+        if (sea) {
+            p.shader = LinearGradient(0f, horizon, 0f, H,
+                intArrayOf(if (night) Color.parseColor("#0B1F4D") else Color.parseColor("#0EA5E9"),
+                    if (night) Color.parseColor("#020617") else Color.parseColor("#0C4A6E")), null, Shader.TileMode.CLAMP)
+            c.drawRect(0f, horizon, W, H, p)
+            p.shader = null
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 4f
+            p.color = Color.argb(110, 255, 255, 255)
+            for (row in 0 until 8) {
+                val y = horizon + 40f + row * ((H - horizon - 50f) / 8f)
+                var x = -40f + rnd.nextFloat() * 60f
+                while (x < W) {
+                    c.drawArc(RectF(x, y, x + 90f, y + 26f), 200f, 140f, false, p)
+                    x += 130f
+                }
+            }
+            p.style = Paint.Style.FILL
+            if (boat) {
+                val bx = W * 0.45f
+                val by = horizon + H * 0.12f
+                p.color = Color.parseColor("#7C2D12")
+                val hull = Path()
+                hull.moveTo(bx - 130f, by)
+                hull.lineTo(bx + 130f, by)
+                hull.lineTo(bx + 90f, by + 46f)
+                hull.lineTo(bx - 90f, by + 46f)
+                hull.close()
+                c.drawPath(hull, p)
+                p.color = Color.parseColor("#F8FAFC")
+                val sail = Path()
+                sail.moveTo(bx, by - 190f)
+                sail.lineTo(bx + 110f, by - 10f)
+                sail.lineTo(bx, by - 10f)
+                sail.close()
+                c.drawPath(sail, p)
+                p.color = Color.parseColor("#78350F")
+                c.drawRect(bx - 4f, by - 200f, bx + 4f, by, p)
+            }
+        } else {
+            val far = if (night) Color.parseColor("#1E1B4B") else if (sunset) Color.parseColor("#6D28D9") else Color.parseColor("#7C93B3")
+            val near = if (night) Color.parseColor("#0F172A") else if (sunset) Color.parseColor("#7C2D12") else Color.parseColor("#475569")
+            for (layer in 0 until 2) {
+                val base = horizon + 6f
+                val peak = H * (if (layer == 0) 0.3f else 0.2f)
+                val path = Path()
+                path.moveTo(0f, base)
+                val n = 5 + layer
+                val step = W / n
+                var x = 0f
+                for (i in 0 until n) {
+                    path.lineTo(x + step * (0.3f + rnd.nextFloat() * 0.4f), base - peak * (0.55f + rnd.nextFloat() * 0.45f))
+                    x += step
+                    path.lineTo(x, base - peak * 0.08f * rnd.nextFloat())
+                }
+                path.lineTo(W, base)
+                path.close()
+                p.color = if (layer == 0) far else near
+                c.drawPath(path, p)
+            }
+            p.shader = LinearGradient(0f, horizon, 0f, H,
+                intArrayOf(if (night) Color.parseColor("#14532D") else Color.parseColor("#22C55E"),
+                    if (night) Color.parseColor("#052E16") else Color.parseColor("#14532D")), null, Shader.TileMode.CLAMP)
+            c.drawRect(0f, horizon, W, H, p)
+            p.shader = null
+        }
+
+        fun tree(x: Float, base: Float, s: Float) {
+            p.color = Color.parseColor("#78350F")
+            c.drawRect(x - s * 0.06f, base - s * 0.5f, x + s * 0.06f, base, p)
+            p.color = if (night) Color.parseColor("#14532D") else Color.parseColor("#15803D")
+            c.drawCircle(x, base - s * 0.7f, s * 0.34f, p)
+            c.drawCircle(x - s * 0.22f, base - s * 0.5f, s * 0.24f, p)
+            c.drawCircle(x + s * 0.22f, base - s * 0.5f, s * 0.24f, p)
+        }
+        if (forest || (!sea && !house && !flower && !boat && !abstract)) {
+            val n = if (forest) 7 else 3
+            for (i in 0 until n) tree(W * (0.08f + 0.84f * i / n.coerceAtLeast(1)) + rnd.nextFloat() * 30f,
+                horizon + H * (0.14f + 0.2f * rnd.nextFloat()), 190f + rnd.nextFloat() * 120f)
+        }
+        if (house) {
+            val hx = W * 0.5f
+            val hy = horizon + H * 0.2f
+            p.color = if (night) Color.parseColor("#78716C") else Color.parseColor("#F5E6C8")
+            c.drawRect(hx - 170f, hy - 150f, hx + 170f, hy, p)
+            p.color = Color.parseColor("#B91C1C")
+            val roof = Path()
+            roof.moveTo(hx - 210f, hy - 150f)
+            roof.lineTo(hx, hy - 290f)
+            roof.lineTo(hx + 210f, hy - 150f)
+            roof.close()
+            c.drawPath(roof, p)
+            p.color = Color.parseColor("#78350F")
+            c.drawRect(hx - 28f, hy - 90f, hx + 28f, hy, p)
+            p.color = if (night) Color.parseColor("#FDE047") else Color.parseColor("#93C5FD")
+            c.drawRect(hx - 130f, hy - 110f, hx - 70f, hy - 60f, p)
+            c.drawRect(hx + 70f, hy - 110f, hx + 130f, hy - 60f, p)
+        }
+        if (flower) {
+            val fx = W * (if (house) 0.2f else 0.5f)
+            val fy = H * 0.9f
+            p.color = Color.parseColor("#15803D")
+            c.drawRect(fx - 7f, fy - 330f, fx + 7f, fy, p)
+            c.drawOval(RectF(fx, fy - 170f, fx + 120f, fy - 120f), p)
+            p.color = Color.parseColor("#F43F5E")
+            for (i in 0 until 8) {
+                val a = Math.toRadians(i * 45.0)
+                c.drawCircle(fx + (Math.cos(a) * 60).toFloat(), fy - 360f + (Math.sin(a) * 60).toFloat(), 42f, p)
+            }
+            p.color = Color.parseColor("#FACC15")
+            c.drawCircle(fx, fy - 360f, 36f, p)
+        }
+        if (!night) {
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 5f
+            p.color = Color.parseColor("#1F2937")
+            for (k in 0 until 3) {
+                val bx = W * (0.25f + 0.1f * k)
+                val by = H * (0.3f + 0.04f * (k % 2))
+                val bird = Path()
+                bird.moveTo(bx - 26f, by)
+                bird.quadTo(bx - 12f, by - 18f, bx, by)
+                bird.quadTo(bx + 12f, by - 18f, bx + 26f, by)
+                c.drawPath(bird, p)
+            }
+            p.style = Paint.Style.FILL
+        }
+        p.color = Color.argb(150, 255, 255, 255)
+        p.textSize = 28f
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText("FSA AI", W - 36f, H - 36f, p)
+        return bmp
+    }
+}
+
 // ======================= FSA AI (offline assistant built into the app) =======================
 
 object FsaAi {
@@ -2826,17 +3273,177 @@ object FsaAi {
         }
     }
 
+    // ---------- extra built-in knowledge ----------
+
+    private val capitals = mapOf(
+        "pakistan" to "Islamabad", "india" to "New Delhi", "china" to "Beijing", "usa" to "Washington, D.C.",
+        "united states" to "Washington, D.C.", "uk" to "London", "united kingdom" to "London", "france" to "Paris",
+        "germany" to "Berlin", "italy" to "Rome", "spain" to "Madrid", "russia" to "Moscow", "japan" to "Tokyo",
+        "turkey" to "Ankara", "saudi arabia" to "Riyadh", "uae" to "Abu Dhabi", "united arab emirates" to "Abu Dhabi",
+        "egypt" to "Cairo", "iran" to "Tehran", "iraq" to "Baghdad", "afghanistan" to "Kabul", "bangladesh" to "Dhaka",
+        "nepal" to "Kathmandu", "sri lanka" to "Sri Jayawardenepura Kotte", "canada" to "Ottawa", "australia" to "Canberra",
+        "brazil" to "Brasilia", "argentina" to "Buenos Aires", "mexico" to "Mexico City", "south africa" to "Pretoria",
+        "nigeria" to "Abuja", "kenya" to "Nairobi", "ethiopia" to "Addis Ababa", "indonesia" to "Jakarta",
+        "malaysia" to "Kuala Lumpur", "singapore" to "Singapore", "thailand" to "Bangkok", "vietnam" to "Hanoi",
+        "south korea" to "Seoul", "north korea" to "Pyongyang", "qatar" to "Doha", "kuwait" to "Kuwait City",
+        "oman" to "Muscat", "jordan" to "Amman", "lebanon" to "Beirut", "syria" to "Damascus", "yemen" to "Sanaa",
+        "libya" to "Tripoli", "tunisia" to "Tunis", "algeria" to "Algiers", "morocco" to "Rabat", "sudan" to "Khartoum",
+        "greece" to "Athens", "portugal" to "Lisbon", "netherlands" to "Amsterdam", "belgium" to "Brussels",
+        "switzerland" to "Bern", "sweden" to "Stockholm", "norway" to "Oslo", "denmark" to "Copenhagen",
+        "finland" to "Helsinki", "poland" to "Warsaw", "ukraine" to "Kyiv", "austria" to "Vienna", "ireland" to "Dublin",
+        "new zealand" to "Wellington", "cuba" to "Havana", "peru" to "Lima", "chile" to "Santiago", "colombia" to "Bogota",
+        "uzbekistan" to "Tashkent", "kazakhstan" to "Astana", "azerbaijan" to "Baku", "maldives" to "Male", "bhutan" to "Thimphu"
+    )
+
+    private val urCountry = mapOf(
+        "پاکستان" to "pakistan", "بھارت" to "india", "انڈیا" to "india", "چین" to "china", "امریکہ" to "usa",
+        "سعودی" to "saudi arabia", "ترکی" to "turkey", "ایران" to "iran", "افغانستان" to "afghanistan",
+        "بنگلہ دیش" to "bangladesh", "مصر" to "egypt", "جاپان" to "japan", "برطانیہ" to "uk", "فرانس" to "france"
+    )
+
+    private val urCapital = mapOf(
+        "Islamabad" to "اسلام آباد", "New Delhi" to "نئی دہلی", "Beijing" to "بیجنگ", "Washington, D.C." to "واشنگٹن ڈی سی",
+        "London" to "لندن", "Riyadh" to "ریاض", "Ankara" to "انقرہ", "Tehran" to "تہران", "Kabul" to "کابل",
+        "Dhaka" to "ڈھاکہ", "Cairo" to "قاہرہ", "Tokyo" to "ٹوکیو", "Paris" to "پیرس"
+    )
+
+    private val words = mapOf(
+        "hello" to "سلام", "thank you" to "شکریہ", "please" to "مہربانی", "sorry" to "معذرت", "yes" to "جی ہاں",
+        "no" to "نہیں", "water" to "پانی", "food" to "کھانا", "house" to "گھر", "school" to "اسکول", "book" to "کتاب",
+        "friend" to "دوست", "family" to "خاندان", "mother" to "ماں", "father" to "باپ", "brother" to "بھائی",
+        "sister" to "بہن", "love" to "محبت", "time" to "وقت", "day" to "دن", "night" to "رات", "morning" to "صبح",
+        "evening" to "شام", "today" to "آج", "tomorrow" to "کل", "good" to "اچھا", "bad" to "برا", "big" to "بڑا",
+        "small" to "چھوٹا", "red" to "سرخ", "blue" to "نیلا", "green" to "سبز", "white" to "سفید", "black" to "کالا",
+        "computer" to "کمپیوٹر", "phone" to "فون", "internet" to "انٹرنیٹ", "work" to "کام", "money" to "پیسہ",
+        "help" to "مدد", "welcome" to "خوش آمدید", "good morning" to "صبح بخیر", "good night" to "شب بخیر",
+        "where" to "کہاں", "when" to "کب", "why" to "کیوں", "what" to "کیا", "who" to "کون", "how" to "کیسے",
+        "doctor" to "ڈاکٹر", "hospital" to "ہسپتال", "market" to "بازار", "car" to "گاڑی", "road" to "سڑک",
+        "city" to "شہر", "country" to "ملک", "hand" to "ہاتھ", "eye" to "آنکھ", "sun" to "سورج", "moon" to "چاند",
+        "star" to "ستارہ", "tree" to "درخت", "flower" to "پھول", "rain" to "بارش", "hot" to "گرم", "cold" to "ٹھنڈا",
+        "one" to "ایک", "two" to "دو", "three" to "تین", "four" to "چار", "five" to "پانچ", "six" to "چھ",
+        "seven" to "سات", "eight" to "آٹھ", "nine" to "نو", "ten" to "دس", "teacher" to "استاد", "student" to "طالب علم",
+        "mobile" to "موبائل", "message" to "پیغام", "call" to "کال", "battery" to "بیٹری", "light" to "روشنی"
+    )
+
+    private val facts = listOf(
+        Qa(listOf("speed of light"), "Light travels about 299,792 km every second.", "روشنی ایک سیکنڈ میں تقریباً 299,792 کلومیٹر سفر کرتی ہے۔"),
+        Qa(listOf("boiling point", "freezing point", "water boil"), "Water boils at 100\u00B0C and freezes at 0\u00B0C at sea level.", "سطحِ سمندر پر پانی 100\u00B0C پر ابلتا اور 0\u00B0C پر جمتا ہے۔"),
+        Qa(listOf("how many planets", "planets in solar", "سیارے"), "There are eight planets: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus and Neptune.", "آٹھ سیارے ہیں: عطارد، زہرہ، زمین، مریخ، مشتری، زحل، یورینس اور نیپچون۔"),
+        Qa(listOf("largest planet", "biggest planet"), "Jupiter is the largest planet in our solar system.", "مشتری ہمارے نظامِ شمسی کا سب سے بڑا سیارہ ہے۔"),
+        Qa(listOf("bones in", "human bones", "ہڈیاں"), "An adult human body has 206 bones.", "بالغ انسان کے جسم میں 206 ہڈیاں ہوتی ہیں۔"),
+        Qa(listOf("largest ocean", "biggest ocean"), "The Pacific Ocean is the largest ocean.", "بحرالکاہل سب سے بڑا سمندر ہے۔"),
+        Qa(listOf("tallest mountain", "highest mountain", "mount everest", "everest"), "Mount Everest is the highest mountain (8,849 m). K2 in Pakistan is the second highest (8,611 m).", "ماؤنٹ ایورسٹ سب سے اونچا پہاڑ ہے (8,849 میٹر)۔ پاکستان کا کے ٹو دوسرا سب سے اونچا ہے (8,611 میٹر)۔"),
+        Qa(listOf("moon distance", "distance to the moon", "distance to moon"), "The Moon is about 384,400 km from Earth.", "چاند زمین سے تقریباً 384,400 کلومیٹر دور ہے۔"),
+        Qa(listOf("founder of pakistan", "quaid", "jinnah", "قائد", "جناح"), "Muhammad Ali Jinnah (Quaid-e-Azam) founded Pakistan.", "محمد علی جناح (قائدِ اعظم) پاکستان کے بانی ہیں۔"),
+        Qa(listOf("independence day", "14 august", "آزادی"), "Pakistan became independent on 14 August 1947.", "پاکستان 14 اگست 1947 کو آزاد ہوا۔"),
+        Qa(listOf("national language", "قومی زبان"), "Urdu is the national language of Pakistan; English is also an official language.", "پاکستان کی قومی زبان اردو ہے؛ انگریزی بھی سرکاری زبان ہے۔"),
+        Qa(listOf("national animal", "قومی جانور", "markhor"), "The markhor is the national animal of Pakistan.", "مارخور پاکستان کا قومی جانور ہے۔"),
+        Qa(listOf("national flower", "قومی پھول", "jasmine"), "Jasmine is the national flower of Pakistan.", "چنبیلی پاکستان کا قومی پھول ہے۔"),
+        Qa(listOf("national sport", "قومی کھیل"), "Field hockey is the national sport of Pakistan.", "ہاکی پاکستان کا قومی کھیل ہے۔"),
+        Qa(listOf("largest city of pakistan", "biggest city of pakistan", "سب سے بڑا شہر"), "Karachi is the largest city in Pakistan.", "کراچی پاکستان کا سب سے بڑا شہر ہے۔"),
+        Qa(listOf("currency of pakistan", "pakistani currency", "پاکستانی کرنسی"), "The currency of Pakistan is the Pakistani rupee (PKR).", "پاکستان کی کرنسی پاکستانی روپیہ (PKR) ہے۔"),
+        Qa(listOf("bits in a byte", "byte"), "1 byte = 8 bits. 1 KB = 1024 bytes.", "1 بائٹ = 8 بٹ۔ 1 KB = 1024 بائٹ۔"),
+        Qa(listOf("days in a leap year", "leap year"), "A leap year has 366 days; February has 29 days.", "لیپ ایئر میں 366 دن ہوتے ہیں اور فروری 29 دن کی۔"),
+        Qa(listOf("center a div", "centre a div", "center div css"), "CSS: .parent { display:flex; justify-content:center; align-items:center; }", "CSS: .parent { display:flex; justify-content:center; align-items:center; }"),
+        Qa(listOf("html template", "html boilerplate", "basic html"), "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Page</title>\n</head>\n<body>\n</body>\n</html>", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Page</title>\n</head>\n<body>\n</body>\n</html>"),
+        Qa(listOf("javascript loop", "js loop", "loop array"), "JavaScript: items.forEach(x => console.log(x));  or  for (const x of items) { console.log(x); }", "JavaScript: items.forEach(x => console.log(x));  یا  for (const x of items) { console.log(x); }"),
+        Qa(listOf("git commands", "git commit", "git push", "git basics"), "git init\ngit add .\ngit commit -m \"message\"\ngit branch -M main\ngit remote add origin <url>\ngit push -u origin main", "git init\ngit add .\ngit commit -m \"message\"\ngit branch -M main\ngit remote add origin <url>\ngit push -u origin main"),
+        Qa(listOf("sql select", "sql query", "sql basics"), "SQL: SELECT name, age FROM users WHERE age > 18 ORDER BY name;", "SQL: SELECT name, age FROM users WHERE age > 18 ORDER BY name;"),
+        Qa(listOf("python hello", "python print"), "Python: print(\"Hello, world!\")", "Python: print(\"Hello, world!\")")
+    )
+
+    private fun norm(u: String): String = when {
+        u.startsWith("kilomet") || u == "km" -> "km"
+        u == "mi" || u.startsWith("mile") -> "mi"
+        u == "kg" || u.startsWith("kilogram") -> "kg"
+        u.startsWith("pound") || u == "lb" || u == "lbs" -> "lb"
+        u == "c" || u == "celsius" -> "c"
+        u == "f" || u == "fahrenheit" -> "f"
+        u == "m" || u.startsWith("meter") || u.startsWith("metre") -> "m"
+        u == "ft" || u == "feet" -> "ft"
+        u == "cm" -> "cm"
+        u == "in" || u.startsWith("inch") -> "in"
+        u.startsWith("lit") -> "l"
+        u.startsWith("gallon") -> "gal"
+        else -> u
+    }
+
+    private fun unitConv(low: String): String? {
+        val u = "km|kilometers?|kilometres?|miles?|mi|kg|kilograms?|pounds?|lbs?|lb|c|celsius|f|fahrenheit|m|meters?|metres?|feet|ft|cm|inch(?:es)?|in|liters?|litres?|gallons?"
+        val m = Regex("(-?\\d+(?:\\.\\d+)?)\\s*($u)\\s*(?:to|in|into|=)\\s*($u)\\b").find(low) ?: return null
+        val v = m.groupValues[1].toDouble()
+        val a = norm(m.groupValues[2])
+        val b = norm(m.groupValues[3])
+        val r: Double = when (a + ">" + b) {
+            "km>mi" -> v * 0.621371
+            "mi>km" -> v * 1.609344
+            "kg>lb" -> v * 2.204623
+            "lb>kg" -> v * 0.453592
+            "c>f" -> v * 9.0 / 5.0 + 32.0
+            "f>c" -> (v - 32.0) * 5.0 / 9.0
+            "m>ft" -> v * 3.28084
+            "ft>m" -> v * 0.3048
+            "cm>in" -> v / 2.54
+            "in>cm" -> v * 2.54
+            "l>gal" -> v * 0.264172
+            "gal>l" -> v * 3.785412
+            else -> return null
+        }
+        return fmt(v) + " " + a + " = " + fmt(r) + " " + b
+    }
+
+    private fun capitalOf(low: String, ur: Boolean): String? {
+        if (!(low.contains("capital") || low.contains("دارالحکومت") || low.contains("راجدھانی"))) return null
+        var key: String? = null
+        for (k in capitals.keys) {
+            if (low.contains(k) && (key == null || k.length > key.length)) key = k
+        }
+        if (key == null) {
+            for ((k, v) in urCountry) {
+                if (low.contains(k)) key = v
+            }
+        }
+        if (key == null) return null
+        val cap = capitals[key] ?: return null
+        val shown = key.split(" ").joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercase() } }
+        return if (ur) "$shown کا دارالحکومت ${urCapital[cap] ?: cap} ہے۔" else "The capital of $shown is $cap."
+    }
+
+    private fun translate(low: String): String? {
+        if (!any(low, "translate", "meaning", "urdu", "english", "matlab", "ترجمہ", "مطلب", "انگریزی", "اردو میں")) return null
+        var bestEn: String? = null
+        for (k in words.keys) {
+            if (hit(low, k) && (bestEn == null || k.length > bestEn.length)) bestEn = k
+        }
+        if (bestEn != null) return bestEn + " = " + words[bestEn]
+        for ((en, u) in words) {
+            if (low.contains(u)) return u + " = " + en
+        }
+        return null
+    }
+
+    fun drawHelp(ur: Boolean): String = if (ur)
+        "میں سادہ منظر فوراً بنا سکتا ہوں: غروبِ آفتاب، رات اور چاند، پہاڑ، سمندر، جنگل، گھر، پھول، کشتی، پاکستان کا جھنڈا، یا \"کوٹیشن میں لکھا متن\" والا پوسٹر۔ مثلاً: draw a sunset over the sea۔ اصلی تصویروں جیسی AI تصویر کے لیے بڑا ماڈل چاہیے جو ابھی ایپ میں شامل نہیں۔"
+    else
+        "I can draw simple scenes instantly: sunset, night with moon and stars, mountains, sea, forest, house, flower, boat, the Pakistan flag, or a poster with text in \"quotes\". For example: draw a sunset over the sea. Photo-like AI pictures need a big AI model that is not part of the app yet."
+
     fun welcome(lang: String): String {
         val first = qa[0]
         return if (lang == "ur") first.ur else first.en
     }
 
-    fun answer(q0: String, appLang: String, ctx: Context): String {
+    fun answer(q0: String, appLang: String, ctx: Context, kb: (String) -> String?): String {
         val low = q0.trim().lowercase()
         val ur = appLang == "ur" || low.any { it in '\u0600'..'\u06FF' }
 
+        val u = unitConv(low)
+        if (u != null) return u
         val c = calc(low)
         if (c != null) return "= " + c
+        val cap = capitalOf(low, ur)
+        if (cap != null) return cap
+        val tr = translate(low)
+        if (tr != null) return tr
 
         if (any(low, "battery level", "battery percent", "how much battery", "بیٹری کتنی", "battery kitni")) {
             return try {
@@ -2857,11 +3464,11 @@ object FsaAi {
         }
         if (any(low, "flip a coin", "coin", "sikka", "سکہ")) {
             val head = rnd.nextBoolean()
-            return if (ur) (if (head) "سکہ: چِت 🪙" else "سکہ: پٹ 🪙") else (if (head) "Heads! 🪙" else "Tails! 🪙")
+            return if (ur) (if (head) "سکہ: چِت" else "سکہ: پٹ") else (if (head) "Heads!" else "Tails!")
         }
         if (any(low, "roll a dice", "dice", "pansa", "پانسہ")) {
             val n = rnd.nextInt(6) + 1
-            return if (ur) "پانسہ: $n 🎲" else "You rolled a $n 🎲"
+            return if (ur) "پانسہ: $n" else "You rolled a $n"
         }
 
         var best: Qa? = null
@@ -2882,10 +3489,25 @@ object FsaAi {
             }
             return if (ur) best.ur else best.en
         }
+
+        val learned = kb(low)
+        if (learned != null) return learned
+
+        var fb: Qa? = null
+        var fbScore = 0
+        for (x in facts) {
+            val sc = x.keys.count { low.contains(it) }
+            if (sc > fbScore) {
+                fbScore = sc
+                fb = x
+            }
+        }
+        if (fb != null) return if (ur) fb.ur else fb.en
+
         return if (ur)
-            "میں ایک چھوٹا آف لائن اسسٹنٹ ہوں، شاید مجھے یہ معلوم نہ ہو۔ میں BT Chat، وقت اور تاریخ، حساب، سکہ یا لطیفے میں مدد کر سکتا ہوں۔ سب کچھ دیکھنے کے لیے \"help\" لکھیں۔"
+            "میں ایک چھوٹا آف لائن اسسٹنٹ ہوں، شاید مجھے یہ معلوم نہ ہو۔ آپ مجھے سکھا سکتے ہیں: لکھیں \"learn: سوال = جواب\"۔ یا مجھ سے BT Chat، وقت، حساب، اکائیوں کی تبدیلی، دارالحکومت، ترجمہ، تصویر بنانے کے بارے میں پوچھیں۔ سب کچھ دیکھنے کے لیے \"help\" لکھیں۔"
         else
-            "I am a small offline assistant, so I may not know that. I can help with BT Chat, the time and date, calculations, a coin flip or a joke. Type \"help\" to see everything."
+            "I am a small offline assistant, so I may not know that. You can teach me: write \"learn: question = answer\". Or ask me about BT Chat, the time, calculations, unit conversion, capitals, translation, or ask me to draw a picture. Type \"help\" to see everything."
     }
 }
 

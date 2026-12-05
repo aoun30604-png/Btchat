@@ -1279,6 +1279,16 @@ class MainActivity : Activity(), UiListener {
                 val u = data?.data
                 if (u != null) restoreBackupUi(u)
             }
+            17 -> {
+                val u = data?.data
+                if (u != null) {
+                    toast("Reading the file...")
+                    Thread {
+                        val n = try { Hub.kbImport(u) } catch (e: Exception) { -1 }
+                        runOnUiThread { toast(if (n >= 0) tr("Learned") + ": " + n else "Could not read this file.") }
+                    }.start()
+                }
+            }
         }
     }
 
@@ -2218,6 +2228,23 @@ class MainActivity : Activity(), UiListener {
         replyBar = rbar
         root.addView(rbar, lp(M, W))
 
+        if (peer == Hub.AI_ID) {
+            val hs = android.widget.HorizontalScrollView(this)
+            hs.isHorizontalScrollBarEnabled = false
+            hs.setBackgroundColor(surface)
+            val chips = LinearLayout(this)
+            chips.setPadding(dp(8), dp(6), dp(8), dp(2))
+            for (s in arrayOf("Help", "Draw a sunset over the sea", "What time is it", "How do I add a friend", "Tell me a joke", "Capital of Pakistan", "15% of 200")) {
+                val chip = label(s, 13f, btnFg)
+                chip.background = rippleRounded(btnBg, 18)
+                chip.setPadding(dp(14), dp(7), dp(14), dp(7))
+                chip.setOnClickListener { Hub.sendText(peer, s) }
+                chips.addView(chip, lp(W, W).apply { rightMargin = dp(8) })
+            }
+            hs.addView(chips)
+            root.addView(hs, lp(M, W))
+        }
+
         val bar = LinearLayout(this)
         bar.setBackgroundColor(surface)
         bar.gravity = Gravity.CENTER_VERTICAL
@@ -2349,6 +2376,7 @@ class MainActivity : Activity(), UiListener {
         chatStatus?.text = when {
             c != null && c.blocked -> tr("blocked")
             on && System.currentTimeMillis() < typingUntil -> tr("typing...")
+            chatPeer == Hub.AI_ID -> tr("Offline assistant")
             on -> tr("online")
             mesh -> tr("online via network") + " \u2022 " + Hub.meshHops(chatPeer) + " " + tr("hops")
             c != null && c.address.isEmpty() -> tr("Searching for this phone...")
@@ -2526,7 +2554,42 @@ class MainActivity : Activity(), UiListener {
         return row
     }
 
+    private fun teachDialog() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(8), dp(20), 0)
+        val q = EditText(this)
+        q.hint = tr("Question")
+        q.setTextColor(ink)
+        q.setHintTextColor(gray)
+        val a = EditText(this)
+        a.hint = tr("Answer")
+        a.setTextColor(ink)
+        a.setHintTextColor(gray)
+        a.minLines = 2
+        box.addView(q)
+        box.addView(a)
+        dlg().setTitle(tr("Teach one answer")).setView(box)
+            .setPositiveButton(tr("Save")) { _, _ ->
+                val qq = q.text.toString().trim()
+                val aa = a.text.toString().trim()
+                if (qq.isNotEmpty() && aa.isNotEmpty()) {
+                    Hub.db.kbAdd(qq, aa)
+                    toast("Saved")
+                }
+            }
+            .setNegativeButton(tr("Cancel"), null)
+            .show()
+    }
+
     private fun showAttachMenu() {
+        if (chatPeer == Hub.AI_ID) {
+            val keys = arrayOf(tr("Teach from a file"), tr("Teach one answer"))
+            dlg().setTitle(tr("Teach FSA AI")).setItems(keys) { _, which ->
+                if (which == 0) pickZip(17) else teachDialog()
+            }.show()
+            return
+        }
         val items = arrayOf(tr("Take photo"), tr("Record video"), tr("Photo from gallery"), tr("Video from gallery"), tr("File"), tr("This app (APK)"))
         dlg()
             .setTitle(tr("Send"))
@@ -4329,6 +4392,23 @@ object I18n {
         "Flip" to "پلٹیں",
         "Could not start the camera." to "کیمرہ شروع نہیں ہو سکا۔",
         "FSA AI understands text messages only." to "FSA AI صرف ٹیکسٹ میسیج سمجھتا ہے۔",
-        "FSA AI is a chat assistant. Type to talk to it." to "FSA AI ایک چیٹ اسسٹنٹ ہے۔ اس سے بات کرنے کے لیے لکھیں۔"
+        "FSA AI is a chat assistant. Type to talk to it." to "FSA AI ایک چیٹ اسسٹنٹ ہے۔ اس سے بات کرنے کے لیے لکھیں۔",
+        "Offline assistant" to "آف لائن اسسٹنٹ",
+        "Teach FSA AI" to "FSA AI کو سکھائیں",
+        "Teach from a file" to "فائل سے سکھائیں",
+        "Teach one answer" to "ایک جواب سکھائیں",
+        "Question" to "سوال",
+        "Answer" to "جواب",
+        "Learned" to "سیکھا",
+        "Picture" to "تصویر",
+        "Reading the file..." to "فائل پڑھ رہا ہے...",
+        "Could not read this file." to "یہ فائل پڑھی نہیں جا سکی۔",
+        "Help" to "مدد",
+        "Draw a sunset over the sea" to "سمندر پر غروبِ آفتاب بناؤ",
+        "What time is it" to "کیا وقت ہوا ہے",
+        "How do I add a friend" to "دوست کیسے شامل کروں",
+        "Tell me a joke" to "لطیفہ سناؤ",
+        "Capital of Pakistan" to "پاکستان کا دارالحکومت",
+        "15% of 200" to "200 کا 15%"
     )
 }
