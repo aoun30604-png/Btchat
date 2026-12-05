@@ -1190,6 +1190,7 @@ object Hub {
         bt = (app.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
         Notif.init()
         try { purgeOldStatuses() } catch (_: Exception) { }
+        try { ensureAi() } catch (_: Exception) { }
     }
 
     private val rnd = java.security.SecureRandom()
@@ -1252,7 +1253,9 @@ object Hub {
         return bt?.bondedDevices?.toList() ?: emptyList()
     }
 
-    fun isOnline(peer: String): Boolean = links[peer]?.alive == true
+    const val AI_ID = "fsa-ai"
+
+    fun isOnline(peer: String): Boolean = peer == AI_ID || links[peer]?.alive == true
 
     fun onlineCount(): Int = links.values.count { it.alive }
 
@@ -1579,7 +1582,9 @@ object Hub {
 
     fun markRead(peer: String) {
         val ids = db.markRead(peer)
-        for (i in ids) ackTo(peer, i, 2)
+        if (peer != AI_ID) {
+            for (i in ids) ackTo(peer, i, 2)
+        }
     }
 
     fun snippet(m: Msg): String {
@@ -1591,7 +1596,50 @@ object Hub {
         return if (t.length > 80) t.substring(0, 80) else t
     }
 
+    fun ensureAi() {
+        if (db.contact(AI_ID) == null) {
+            db.saveContact(Contact(AI_ID, "FSA AI", "ai", System.currentTimeMillis()))
+            db.setContactFlag(AI_ID, "pinned", true)
+            val w = Msg(newId(), false, FsaAi.welcome(lang()))
+            w.peerId = AI_ID
+            w.unread = true
+            db.saveMsg(w)
+        }
+    }
+
+    private fun aiChat(text: String, reply: Msg?) {
+        val m = Msg(newId(), true, text)
+        m.peerId = AI_ID
+        m.status = 3
+        if (reply != null) {
+            m.replyId = reply.id
+            m.replyText = snippet(reply)
+        }
+        db.saveMsg(m)
+        ui?.onMessagesChanged(AI_ID)
+        Thread {
+            try {
+                ui?.onTyping(AI_ID)
+                Thread.sleep(500L + (text.length * 15L).coerceAtMost(900L))
+                val ans = FsaAi.answer(text, lang(), app)
+                val r = Msg(newId(), false, ans)
+                r.peerId = AI_ID
+                r.unread = true
+                db.saveMsg(r)
+                if (ui?.isViewing(AI_ID) == true) markRead(AI_ID)
+                else if (!flag("tower", false)) Notif.message(AI_ID, "FSA AI", ans)
+                ui?.onContactsChanged()
+                ui?.onMessagesChanged(AI_ID)
+            } catch (_: Exception) {
+            }
+        }.start()
+    }
+
     fun sendText(peer: String, text: String, reply: Msg? = null) {
+        if (peer == AI_ID) {
+            aiChat(text, reply)
+            return
+        }
         val m = Msg(newId(), true, text)
         m.peerId = peer
         m.status = 0
@@ -1636,6 +1684,10 @@ object Hub {
     }
 
     fun sendFile(peer: String, uri: Uri) {
+        if (peer == AI_ID) {
+            ui?.onNote("FSA AI understands text messages only.")
+            return
+        }
         val l = links[peer]
         if (l == null || !l.alive) {
             ui?.onNote("Contact is offline. Files can only be sent while connected.")
@@ -1680,6 +1732,10 @@ object Hub {
 
     /** For files the app made itself (camera, voice messages). */
     fun sendLocalFile(peer: String, file: File, name: String, kind: Int) {
+        if (peer == AI_ID) {
+            ui?.onNote("FSA AI understands text messages only.")
+            return
+        }
         val l = links[peer]
         if (l == null || !l.alive) {
             ui?.onNote("Contact is offline. Files can only be sent while connected.")
@@ -2559,6 +2615,277 @@ object Hub {
         callVideo = false
         remoteVideoOn = false
         ui?.onCallsChanged()
+    }
+}
+
+
+// ======================= FSA AI (offline assistant built into the app) =======================
+
+object FsaAi {
+    private class Qa(val keys: List<String>, val en: String, val ur: String)
+
+    private val rnd = java.util.Random()
+
+    private val qa = listOf(
+        Qa(listOf("hello", "hi", "hey", "salam", "assalam", "aoa", "سلام", "ہیلو", "السلام"),
+            "Assalam o Alaikum! I am FSA AI, your offline helper inside BT Chat. Ask me about the app, the time, or a calculation. Type \"help\" to see what I can do.",
+            "السلام علیکم! میں FSA AI ہوں، BT Chat کے اندر آپ کا آف لائن مددگار۔ مجھ سے ایپ، وقت یا حساب کے بارے میں پوچھیں۔ \"help\" لکھیں تو بتاؤں گا میں کیا کر سکتا ہوں۔"),
+        Qa(listOf("who are you", "your name", "what are you", "tum kon", "aap kon", "kaun ho", "کون ہو", "آپ کون", "تمہارا نام", "آپ کا نام"),
+            "I am FSA AI, a small assistant built into BT Chat. I work fully offline, so nothing you write to me leaves your phone. I am not a big AI model, so I can help with the app and simple everyday things.",
+            "میں FSA AI ہوں، BT Chat میں بنا ہوا ایک چھوٹا اسسٹنٹ۔ میں مکمل آف لائن ہوں، اس لیے آپ کی کوئی بات فون سے باہر نہیں جاتی۔ میں کوئی بڑا AI ماڈل نہیں، ایپ اور روزمرہ کی سادہ باتوں میں مدد کر سکتا ہوں۔"),
+        Qa(listOf("thanks", "thank you", "shukriya", "shukria", "jazak", "شکریہ", "جزاک"),
+            "You are welcome! Ask me anything else about the app.",
+            "کوئی بات نہیں! ایپ کے بارے میں اور کچھ پوچھنا ہو تو بتائیں۔"),
+        Qa(listOf("bye", "goodbye", "allah hafiz", "khuda hafiz", "اللہ حافظ", "خدا حافظ"),
+            "Allah Hafiz! Take care.", "اللہ حافظ! خیال رکھیے گا۔"),
+        Qa(listOf("how are you", "kaisay ho", "kaise ho", "kia hal", "kya haal", "کیسے ہو", "کیا حال"),
+            "I am doing well, thank you! How can I help you?", "میں ٹھیک ہوں، شکریہ! بتائیں میں آپ کی کیا مدد کروں؟"),
+        Qa(listOf("help", "what can you do", "madad", "مدد"),
+            "I can help with:\n\u2022 How to add a friend, connect and chat\n\u2022 Voice messages, video calls, status\n\u2022 Mesh network, tower mode, app lock, backup\n\u2022 Notifications and battery problems\n\u2022 Time, date, battery level\n\u2022 Calculations (for example 12*5 or 15% of 200)\n\u2022 Coin flip, dice, a joke",
+            "میں ان میں مدد کر سکتا ہوں:\n\u2022 دوست شامل کرنا، جڑنا اور چیٹ کرنا\n\u2022 وائس میسیج، ویڈیو کال، اسٹیٹس\n\u2022 مَیش نیٹ ورک، ٹاور موڈ، ایپ لاک، بیک اپ\n\u2022 نوٹیفکیشن اور بیٹری کے مسائل\n\u2022 وقت، تاریخ، بیٹری لیول\n\u2022 حساب (مثلاً 12*5 یا 200 کا 15%)\n\u2022 سکہ اچھالنا، پانسہ، لطیفہ"),
+        Qa(listOf("add friend", "add a friend", "add contact", "how to connect", "how do i connect", "connect kaise", "kaise connect", "dost add", "friend id", "دوست شامل", "کیسے جڑ", "آئی ڈی"),
+            "To add a friend: tap + on the Chats tab, type the 8-digit ID shown in your friend's Me tab and tap Add. Keep BT Chat open on both phones with Bluetooth on. You can also tap \"Scan for nearby users\" or choose a phone you have already paired.",
+            "دوست شامل کرنے کے لیے: Chats ٹیب میں + دبائیں، دوست کے Me ٹیب میں نظر آنے والی 8 ہندسوں کی ID لکھیں اور Add دبائیں۔ دونوں فونز پر بلوٹوتھ آن اور BT Chat کھلی رکھیں۔ آپ \"قریبی لوگ ڈھونڈیں\" بھی دبا سکتے ہیں یا پہلے سے جوڑا ہوا فون چن سکتے ہیں۔"),
+        Qa(listOf("not connecting", "not connect", "cannot connect", "connection problem", "slow connect", "connect nahi", "connect nahin", "جڑ نہیں", "کنیکٹ نہیں", "کنکشن"),
+            "If phones do not connect: 1) turn Bluetooth on for both, 2) open BT Chat on both phones, 3) stay within about 10 metres, 4) allow Nearby devices or Location when asked, 5) wait up to 20 seconds. If it still fails, switch Bluetooth off and on again on both phones.",
+            "اگر فون نہیں جڑ رہے: 1) دونوں میں بلوٹوتھ آن کریں، 2) دونوں پر BT Chat کھولیں، 3) تقریباً 10 میٹر کے اندر رہیں، 4) جب مانگے تو Nearby devices یا Location کی اجازت دیں، 5) 20 سیکنڈ تک انتظار کریں۔ پھر بھی نہ جڑے تو دونوں فونز میں بلوٹوتھ بند کر کے دوبارہ آن کریں۔"),
+        Qa(listOf("voice message", "voice note", "voice msg", "وائس میسیج", "voice"),
+            "To send a voice message, tap the microphone button next to the text box, speak, then tap the send arrow. Tap a voice message to play it. The other phone must be connected.",
+            "وائس میسیج بھیجنے کے لیے ٹیکسٹ باکس کے ساتھ مائیک کا بٹن دبائیں، بولیں، پھر بھیجنے کا تیر دبائیں۔ وائس میسیج پر ٹیپ کرنے سے وہ چلتا ہے۔ دوسرا فون جڑا ہونا چاہیے۔"),
+        Qa(listOf("video call", "video", "ویڈیو"),
+            "For a video call, open a chat and tap the camera button at the top. The other phone must be directly connected. The picture is small and a little blurry because Bluetooth is slow, but it fills the screen.",
+            "ویڈیو کال کے لیے چیٹ کھولیں اور اوپر کیمرے کا بٹن دبائیں۔ دوسرا فون براہِ راست جڑا ہونا چاہیے۔ بلوٹوتھ سست ہونے کی وجہ سے تصویر چھوٹی اور تھوڑی دھندلی ہوتی ہے مگر پوری سکرین پر آتی ہے۔"),
+        Qa(listOf("voice call", "how to call", "call kaise", "make a call", "کال کیسے", "کال کرنا"),
+            "To call, open the chat and tap the green phone button. Use the speaker button during the call if needed, and use earphones to avoid echo.",
+            "کال کرنے کے لیے چیٹ کھولیں اور ہرا فون کا بٹن دبائیں۔ ضرورت ہو تو کال میں سپیکر کا بٹن استعمال کریں، اور ایکو سے بچنے کے لیے ہیڈفون لگائیں۔"),
+        Qa(listOf("status", "اسٹیٹس"),
+            "Open the Status tab and tap + to post text or a photo. It lasts 24 hours and reaches your contacts whenever they are connected.",
+            "Status ٹیب کھولیں اور متن یا تصویر لگانے کے لیے + دبائیں۔ یہ 24 گھنٹے رہتا ہے اور آپ کے contacts کو جڑتے ہی پہنچ جاتا ہے۔"),
+        Qa(listOf("mesh", "relay", "tower", "ٹاور", "مَیش", "میش"),
+            "Mesh lets messages hop through other phones to reach people who are out of range. In Me, turn on \"Help the network\" to relay, or Tower mode for a spare phone left plugged in. Everything is end-to-end encrypted, so relay phones cannot read it.",
+            "مَیش میں میسیج دوسرے فونز کے ذریعے آگے جا کر رینج سے باہر لوگوں تک پہنچتے ہیں۔ Me میں \"نیٹ ورک کی مدد\" آن کریں، یا فالتو فون کے لیے ٹاور موڈ۔ سب کچھ شروع سے آخر تک انکرپٹ ہے، اس لیے بیچ والے فون اسے پڑھ نہیں سکتے۔"),
+        Qa(listOf("app lock", "pin", "lock", "fingerprint", "لاک", "پن", "فنگر"),
+            "Go to Me \u2192 App lock, switch it on and create a 4 to 6 digit PIN. You can also use fingerprint and choose the auto-lock time.",
+            "Me \u2192 ایپ لاک میں جائیں، اسے آن کریں اور 4 سے 6 ہندسوں کا پن بنائیں۔ آپ فنگر پرنٹ اور خود لاک ہونے کا وقت بھی چن سکتے ہیں۔"),
+        Qa(listOf("backup", "restore", "بیک اپ"),
+            "In Me \u2192 Backup and sharing, tap \"Back up chats\" to save a file in Downloads. On a new phone choose \"Restore from backup\". After restoring, a contact may need \"Reset security code\" once.",
+            "Me \u2192 بیک اپ اور شیئرنگ میں \"چیٹ کا بیک اپ بنائیں\" دبائیں تو فائل Downloads میں محفوظ ہو جاتی ہے۔ نئے فون پر \"بیک اپ سے واپس لائیں\" چنیں۔ واپس لانے کے بعد کسی contact پر ایک بار \"سیکیورٹی کوڈ ری سیٹ\" کرنا پڑ سکتا ہے۔"),
+        Qa(listOf("language", "urdu", "english", "dark mode", "dark", "زبان", "اردو", "ڈارک"),
+            "Go to Me \u2192 Language and appearance to switch between English and Urdu and to turn Dark mode on or off.",
+            "Me \u2192 زبان اور ظاہری شکل میں جا کر انگریزی اور اردو بدلیں اور ڈارک موڈ آن یا آف کریں۔"),
+        Qa(listOf("notification", "notifications", "not getting messages", "background", "battery", "نوٹیفکیشن", "بیٹری", "پس منظر"),
+            "To get messages and calls when the app is closed: allow Notifications, set Battery to unrestricted, and allow Auto-start. You will find shortcuts in Me \u2192 Keep BT Chat running. Also lock the app in the Recent apps list.",
+            "ایپ بند ہونے پر میسیج اور کالز لینے کے لیے: نوٹیفکیشن کی اجازت دیں، بیٹری کو بغیر پابندی کریں اور آٹو سٹارٹ کی اجازت دیں۔ Me \u2192 BT Chat کو چلتا رکھیں میں شارٹ کٹ مل جائیں گے۔ ایپ کو Recent apps میں لاک بھی کر دیں۔"),
+        Qa(listOf("nearby", "auto connect", "auto-connect", "without pairing", "pairing", "pair", "قریب", "خود جڑ"),
+            "Turn on Me \u2192 \"Auto-connect to nearby users\" to find phones that have BT Chat without pairing. New people appear as requests you can accept or block. Android may ask for the Nearby devices or Location permission.",
+            "Me \u2192 \"قریبی لوگوں سے خود جڑیں\" آن کریں تو بغیر pair کیے وہ فون مل جاتے ہیں جن پر BT Chat ہے۔ نئے لوگ درخواست کی صورت میں آتے ہیں جنہیں آپ قبول یا بلاک کر سکتے ہیں۔ اینڈرائیڈ Nearby devices یا Location کی اجازت مانگ سکتا ہے۔"),
+        Qa(listOf("secure", "security", "encrypt", "encryption", "safe", "private", "privacy", "محفوظ", "انکرپشن", "سیکیورٹی"),
+            "Everything between phones is encrypted. In a chat's menu choose \"Security code\" and compare the code with your friend in person to be sure nobody is in the middle. Nothing you write to me leaves your phone.",
+            "فونز کے درمیان سب کچھ انکرپٹڈ ہے۔ چیٹ کے مینو میں \"سیکیورٹی کوڈ\" چنیں اور اپنے دوست کے ساتھ آمنے سامنے کوڈ ملائیں تاکہ یقین ہو کہ بیچ میں کوئی نہیں۔ جو کچھ آپ مجھے لکھتے ہیں وہ فون سے باہر نہیں جاتا۔"),
+        Qa(listOf("share app", "share this app", "send app", "apk", "ایپ شیئر", "ایپ بھیج"),
+            "Me \u2192 Backup and sharing \u2192 \"Share this app\", or in a chat tap the paperclip and choose \"This app (APK)\" to send the app by Bluetooth to a nearby phone.",
+            "Me \u2192 بیک اپ اور شیئرنگ \u2192 \"یہ ایپ شیئر کریں\"، یا چیٹ میں کلپ دبا کر \"یہ ایپ (APK)\" چنیں تاکہ ایپ بلوٹوتھ سے قریبی فون کو بھیج سکیں۔"),
+        Qa(listOf("delete chat", "clear chat", "block", "delete message", "ڈیلیٹ", "بلاک"),
+            "Press and hold a message to delete it. Open the \u22EE menu in a chat to clear the chat, block someone, mute it or pin it.",
+            "میسیج پر دیر تک دبائیں تو وہ ڈیلیٹ ہو سکتا ہے۔ چیٹ میں \u22EE مینو سے چیٹ صاف کریں، کسی کو بلاک کریں، آواز بند کریں یا اوپر لگائیں۔"),
+        Qa(listOf("range", "distance", "how far", "meter", "metre", "فاصلہ", "رینج"),
+            "Bluetooth reaches about 10 metres directly. With the mesh, messages can hop through other phones to go further.",
+            "بلوٹوتھ براہِ راست تقریباً 10 میٹر تک پہنچتا ہے۔ مَیش میں میسیج دوسرے فونز کے ذریعے آگے جا سکتے ہیں۔"),
+        Qa(listOf("profile", "photo", "my name", "change name", "پروفائل", "تصویر", "نام بدل"),
+            "Open Me. Tap your picture to set a photo, type a new name and tap Save name.",
+            "Me کھولیں۔ تصویر لگانے کے لیے اپنی تصویر پر ٹیپ کریں، نیا نام لکھیں اور نام محفوظ کریں دبائیں۔"),
+        Qa(listOf("send photo", "send file", "send video", "file", "attach", "فائل", "تصویر بھیج"),
+            "In a chat tap the paperclip to take a photo, record a video, or pick a photo, video or file. Press and hold a received file to save it to your phone or share it.",
+            "چیٹ میں کلپ دبا کر تصویر کھینچیں، ویڈیو ریکارڈ کریں، یا تصویر، ویڈیو یا فائل چنیں۔ موصول فائل پر دیر تک دبا کر اسے فون میں محفوظ یا شیئر کریں۔"),
+        Qa(listOf("who made", "developer", "who built", "created you", "ڈیولپر", "کس نے بنایا", "بنانے والا"),
+            "BT Chat was built by Aoun Abbas.", "BT Chat کو عون عباس نے بنایا ہے۔"),
+        Qa(listOf("internet", "wifi", "data", "انٹرنیٹ"),
+            "BT Chat needs no internet. Everything works over Bluetooth, and I work offline too.",
+            "BT Chat کو انٹرنیٹ کی ضرورت نہیں۔ سب کچھ بلوٹوتھ پر چلتا ہے، اور میں بھی آف لائن ہوں۔"),
+        Qa(listOf("joke", "funny", "لطیفہ"), "", ""),
+        Qa(listOf("motivate", "motivation", "quote", "inspire", "حوصلہ"), "", "")
+    )
+
+    private val jokesEn = listOf(
+        "Why did the phone go to the doctor? It lost its signal!",
+        "I would tell you a Bluetooth joke, but I am afraid you would not connect with it."
+    )
+    private val jokesUr = listOf(
+        "موبائل ڈاکٹر کے پاس کیوں گیا؟ اس کا سگنل کھو گیا تھا!",
+        "میں بلوٹوتھ کا لطیفہ سناتا، مگر ڈر ہے کہ آپ اس سے جڑ نہیں پائیں گے!"
+    )
+    private val quotesEn = listOf(
+        "Small steps every day lead to big results.",
+        "Do not wait for the perfect moment. Start now and improve as you go.",
+        "Hard work in silence makes success speak loudly."
+    )
+    private val quotesUr = listOf(
+        "روز کے چھوٹے قدم بڑے نتیجے تک لے جاتے ہیں۔",
+        "بہترین موقع کا انتظار مت کریں۔ ابھی شروع کریں اور چلتے چلتے بہتر کریں۔",
+        "خاموشی سے کی گئی محنت کامیابی کو بولنے پر مجبور کر دیتی ہے۔"
+    )
+
+    private fun hit(q: String, k: String): Boolean =
+        if (k.length <= 4 && k.all { it in 'a'..'z' }) q.split(Regex("[^a-z0-9]+")).contains(k) else q.contains(k)
+
+    private fun any(q: String, vararg keys: String): Boolean = keys.any { hit(q, it) }
+
+    private class P(val s: String) {
+        var i = 0
+        fun ws() {
+            while (i < s.length && s[i] == ' ') i++
+        }
+
+        fun expr(): Double {
+            var v = term()
+            while (true) {
+                ws()
+                if (i < s.length && s[i] == '+') {
+                    i++
+                    v += term()
+                } else if (i < s.length && s[i] == '-') {
+                    i++
+                    v -= term()
+                } else {
+                    break
+                }
+            }
+            return v
+        }
+
+        fun term(): Double {
+            var v = factor()
+            while (true) {
+                ws()
+                if (i < s.length && s[i] == '*') {
+                    i++
+                    v *= factor()
+                } else if (i < s.length && s[i] == '/') {
+                    i++
+                    v /= factor()
+                } else {
+                    break
+                }
+            }
+            return v
+        }
+
+        fun factor(): Double {
+            ws()
+            var v: Double
+            if (i < s.length && s[i] == '-') {
+                i++
+                v = -factor()
+            } else if (i < s.length && s[i] == '(') {
+                i++
+                v = expr()
+                ws()
+                if (i < s.length && s[i] == ')') i++
+            } else {
+                val st = i
+                while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+                if (st == i) throw IllegalArgumentException("number expected")
+                v = s.substring(st, i).toDouble()
+            }
+            ws()
+            while (i < s.length && s[i] == '%') {
+                i++
+                v /= 100.0
+                ws()
+            }
+            return v
+        }
+    }
+
+    private fun fmt(d: Double): String {
+        if (d.isNaN() || d.isInfinite()) return "?"
+        if (d == Math.floor(d) && Math.abs(d) < 1e15) return d.toLong().toString()
+        return String.format(java.util.Locale.US, "%.6f", d).trimEnd('0').trimEnd('.')
+    }
+
+    private fun calc(low: String): String? {
+        try {
+            val pct = Regex("(\\d+(?:\\.\\d+)?)\\s*%\\s*(?:of|کا)\\s*(\\d+(?:\\.\\d+)?)").find(low)
+            if (pct != null) {
+                val a = pct.groupValues[1].toDouble()
+                val b = pct.groupValues[2].toDouble()
+                return fmt(a * b / 100.0)
+            }
+            val norm = low.replace('\u00D7', '*').replace('\u00F7', '/')
+                .replace(Regex("(?<=\\d)\\s*x\\s*(?=\\d)"), "*")
+            val m = Regex("[0-9(][0-9+\\-*/().%\\s]*[0-9)%]").find(norm) ?: return null
+            val ex = m.value.trim()
+            if (!ex.any { it == '+' || it == '-' || it == '*' || it == '/' || it == '%' }) return null
+            val p = P(ex)
+            val v = p.expr()
+            p.ws()
+            if (p.i < ex.length) return null
+            return fmt(v)
+        } catch (e: Exception) {
+            return null
+        }
+    }
+
+    fun welcome(lang: String): String {
+        val first = qa[0]
+        return if (lang == "ur") first.ur else first.en
+    }
+
+    fun answer(q0: String, appLang: String, ctx: Context): String {
+        val low = q0.trim().lowercase()
+        val ur = appLang == "ur" || low.any { it in '\u0600'..'\u06FF' }
+
+        val c = calc(low)
+        if (c != null) return "= " + c
+
+        if (any(low, "battery level", "battery percent", "how much battery", "بیٹری کتنی", "battery kitni")) {
+            return try {
+                val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+                val lvl = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                if (ur) "بیٹری $lvl% ہے۔" else "Your battery is at $lvl%."
+            } catch (e: Exception) {
+                if (ur) "بیٹری کا لیول معلوم نہیں ہو سکا۔" else "I could not read the battery level."
+            }
+        }
+        if (any(low, "what time", "the time", "time now", "waqt", "kitne baje", "وقت", "ٹائم", "کتنے بجے")) {
+            val t = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+            return if (ur) "ابھی وقت $t ہے۔" else "The time is $t."
+        }
+        if (any(low, "date", "today", "tarikh", "تاریخ", "آج کی")) {
+            val d = java.text.SimpleDateFormat("EEEE, d MMMM yyyy", java.util.Locale.getDefault()).format(java.util.Date())
+            return if (ur) "آج $d ہے۔" else "Today is $d."
+        }
+        if (any(low, "flip a coin", "coin", "sikka", "سکہ")) {
+            val head = rnd.nextBoolean()
+            return if (ur) (if (head) "سکہ: چِت 🪙" else "سکہ: پٹ 🪙") else (if (head) "Heads! 🪙" else "Tails! 🪙")
+        }
+        if (any(low, "roll a dice", "dice", "pansa", "پانسہ")) {
+            val n = rnd.nextInt(6) + 1
+            return if (ur) "پانسہ: $n 🎲" else "You rolled a $n 🎲"
+        }
+
+        var best: Qa? = null
+        var bestScore = 0
+        for (x in qa) {
+            val sc = x.keys.count { hit(low, it) }
+            if (sc > bestScore) {
+                bestScore = sc
+                best = x
+            }
+        }
+        if (best != null) {
+            if (best.keys.contains("joke")) {
+                return if (ur) jokesUr[rnd.nextInt(jokesUr.size)] else jokesEn[rnd.nextInt(jokesEn.size)]
+            }
+            if (best.keys.contains("motivate")) {
+                return if (ur) quotesUr[rnd.nextInt(quotesUr.size)] else quotesEn[rnd.nextInt(quotesEn.size)]
+            }
+            return if (ur) best.ur else best.en
+        }
+        return if (ur)
+            "میں ایک چھوٹا آف لائن اسسٹنٹ ہوں، شاید مجھے یہ معلوم نہ ہو۔ میں BT Chat، وقت اور تاریخ، حساب، سکہ یا لطیفے میں مدد کر سکتا ہوں۔ سب کچھ دیکھنے کے لیے \"help\" لکھیں۔"
+        else
+            "I am a small offline assistant, so I may not know that. I can help with BT Chat, the time and date, calculations, a coin flip or a joke. Type \"help\" to see everything."
     }
 }
 

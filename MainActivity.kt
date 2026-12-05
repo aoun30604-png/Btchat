@@ -898,10 +898,10 @@ class MainActivity : Activity(), UiListener {
             f.addView(iv, FrameLayout.LayoutParams(dp(size), dp(size)))
         } else {
             val tv = TextView(this)
-            tv.text = if (name.isEmpty()) "?" else name.substring(0, 1).uppercase()
+            tv.text = if (key == Hub.AI_ID) "AI" else if (name.isEmpty()) "?" else name.substring(0, 1).uppercase()
             tv.gravity = Gravity.CENTER
             tv.setTextColor(Color.WHITE)
-            tv.textSize = size * 0.4f
+            tv.textSize = size * (if (key == Hub.AI_ID) 0.32f else 0.4f)
             tv.setTypeface(null, Typeface.BOLD)
             tv.background = circle(colorFor(key))
             f.addView(tv, FrameLayout.LayoutParams(dp(size), dp(size)))
@@ -2618,6 +2618,10 @@ class MainActivity : Activity(), UiListener {
     private var pendingVideoPeer: String? = null
 
     private fun startCall(peer: String, video: Boolean = false) {
+        if (peer == Hub.AI_ID) {
+            toast("FSA AI is a chat assistant. Type to talk to it.")
+            return
+        }
         if (!Hub.isOnline(peer)) {
             toast(if (Hub.meshReachable(peer)) "Calls need a direct Bluetooth connection." else "This contact is offline.")
             return
@@ -4323,6 +4327,8 @@ object I18n {
         "Camera" to "کیمرہ",
         "Camera on" to "کیمرہ آن",
         "Flip" to "پلٹیں",
-        "Could not start the camera." to "کیمرہ شروع نہیں ہو سکا۔"
+        "Could not start the camera." to "کیمرہ شروع نہیں ہو سکا۔",
+        "FSA AI understands text messages only." to "FSA AI صرف ٹیکسٹ میسیج سمجھتا ہے۔",
+        "FSA AI is a chat assistant. Type to talk to it." to "FSA AI ایک چیٹ اسسٹنٹ ہے۔ اس سے بات کرنے کے لیے لکھیں۔"
     )
 }
