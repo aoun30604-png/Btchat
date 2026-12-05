@@ -68,8 +68,8 @@ android {
         applicationId = "com.aoun.btchat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 11
-        versionName = "3.8"
+        versionCode = 12
+        versionName = "3.9"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

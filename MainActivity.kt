@@ -317,6 +317,54 @@ class GlyphView(ctx: Context, var kind: Int) : View(ctx) {
     }
 }
 
+/** Soft expanding rings behind the avatar while a call is ringing. */
+class PulseRings(ctx: Context, private val active: Boolean) : View(ctx) {
+    private var t = 0f
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var anim: ValueAnimator? = null
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!active) return
+        val a = ValueAnimator.ofFloat(0f, 1f)
+        a.duration = 2400
+        a.repeatCount = ValueAnimator.INFINITE
+        a.interpolator = LinearInterpolator()
+        a.addUpdateListener {
+            t = it.animatedValue as Float
+            invalidate()
+        }
+        a.start()
+        anim = a
+    }
+
+    override fun onDetachedFromWindow() {
+        anim?.cancel()
+        anim = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val d = resources.displayMetrics.density
+        val r0 = 62f * d
+        val rMax = min(width, height) / 2f
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 2f * d
+        if (!active) {
+            p.color = Color.argb(50, 255, 255, 255)
+            c.drawCircle(cx, cy, r0 + 8f * d, p)
+            return
+        }
+        for (k in 0..2) {
+            val ph = (t + k / 3f) % 1f
+            p.color = Color.argb(((1f - ph) * 110f).toInt(), 255, 255, 255)
+            c.drawCircle(cx, cy, r0 + ph * (rMax - r0), p)
+        }
+    }
+}
+
 /** Opening animation: Bluetooth messages between two chats + a plane flying around the world. */
 class SplashView(ctx: Context) : View(ctx) {
     private var t = 0f
@@ -723,7 +771,31 @@ class MainActivity : Activity(), UiListener {
         g.tint = tint
         f.addView(g, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         f.setOnClickListener { click() }
+        pressable(f)
         return f
+    }
+
+    private var listBuiltAt = 0L
+    private var lastPopped = 0L
+
+    private fun staggerIn(v: View, pos: Int) {
+        if (System.currentTimeMillis() - listBuiltAt > 800) return
+        v.alpha = 0f
+        v.translationY = dp(14).toFloat()
+        v.animate().alpha(1f).translationY(0f).setStartDelay((minOf(pos, 8) * 35).toLong()).setDuration(260)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun pressable(v: View) {
+        v.setOnTouchListener { view, ev ->
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90).start()
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+            }
+            false
+        }
     }
 
     private fun tr(s: String): String = Hub.tr(s)
@@ -761,6 +833,7 @@ class MainActivity : Activity(), UiListener {
         stateListAnimator = null
         setPadding(dp(14), dp(10), dp(14), dp(10))
         setOnClickListener { click() }
+        pressable(this)
     }
 
     private fun fmtTime(ts: Long): String =
@@ -878,7 +951,7 @@ class MainActivity : Activity(), UiListener {
         splash.start {
             if (!done) {
                 done = true
-                splash.animate().alpha(0f).setDuration(350).withEndAction {
+                splash.animate().alpha(0f).scaleX(1.12f).scaleY(1.12f).setDuration(420).withEndAction {
                     frame.removeView(splash)
                     askPermissions()
                 }.start()
@@ -1353,6 +1426,7 @@ class MainActivity : Activity(), UiListener {
                 tab = i
                 showTab()
             }
+            pressable(item)
             bar.addView(item, lp(0, W, 1f))
         }
         root.addView(bar, lp(M, W))
@@ -1362,6 +1436,7 @@ class MainActivity : Activity(), UiListener {
 
     private fun showTab() {
         val c = tabContent ?: return
+        listBuiltAt = System.currentTimeMillis()
         c.removeAllViews()
         for (i in 0..3) {
             val sel = i == tab
@@ -1369,6 +1444,15 @@ class MainActivity : Activity(), UiListener {
             tabTexts[i].setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
             tabIconViews[i].tint = if (sel) (if (dark) Color.parseColor("#99F6E4") else tealDark) else gray
             tabPills[i].background = if (sel) rounded(btnBg, 16) else null
+            if (sel) {
+                tabPills[i].scaleX = 0.6f
+                tabPills[i].animate().scaleX(1f).setDuration(240)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
+                tabIconViews[i].scaleX = 0.8f
+                tabIconViews[i].scaleY = 0.8f
+                tabIconViews[i].animate().scaleX(1f).scaleY(1f).setDuration(260)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+            }
         }
         when (tab) {
             0 -> c.addView(buildChats(), FrameLayout.LayoutParams(M, M))
@@ -1403,7 +1487,11 @@ class MainActivity : Activity(), UiListener {
             override fun getCount() = contactList.size
             override fun getItem(i: Int): Any = contactList[i]
             override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, p: ViewGroup?): View = contactRow(contactList[i])
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View {
+                val r = contactRow(contactList[i])
+                staggerIn(r, i)
+                return r
+            }
         }
         lv.adapter = chatsAdapter
         lv.setOnItemClickListener { _, _, pos, _ -> showChat(contactList[pos].peerId) }
@@ -1421,6 +1509,7 @@ class MainActivity : Activity(), UiListener {
         fab.background = circle(teal)
         fab.setOnClickListener { showAdd() }
         popIn(fab)
+        pressable(fab)
         val flp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.END or Gravity.BOTTOM)
         flp.setMargins(0, 0, dp(18), dp(18))
         f.addView(fab, flp)
@@ -1554,7 +1643,11 @@ class MainActivity : Activity(), UiListener {
             override fun getCount() = callList.size
             override fun getItem(i: Int): Any = callList[i]
             override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, p: ViewGroup?): View = callRow(callList[i])
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View {
+                val r = callRow(callList[i])
+                staggerIn(r, i)
+                return r
+            }
         }
         lv.adapter = callsAdapter
         lv.setOnItemClickListener { _, _, pos, _ -> startCall(callList[pos].peerId) }
@@ -1626,6 +1719,7 @@ class MainActivity : Activity(), UiListener {
         card.orientation = LinearLayout.VERTICAL
         card.gravity = Gravity.CENTER_HORIZONTAL
         card.background = rounded(surface, 16)
+        card.elevation = dp(2).toFloat()
         card.setPadding(dp(16), dp(20), dp(16), dp(20))
         val myAv = avatar(Hub.myName, Hub.myId, 84, false)
         myAv.setOnClickListener { pickImage(14) }
@@ -1661,6 +1755,7 @@ class MainActivity : Activity(), UiListener {
             14f, ink
         )
         info.background = rounded(surface, 16)
+        info.elevation = dp(2).toFloat()
         info.setPadding(dp(16), dp(14), dp(16), dp(14))
         col.addView(info, lp(M, W).apply { topMargin = dp(14) })
         col.addView(btn("Add a phone", btnBg, btnFg) { showAdd() }, lp(M, W).apply { topMargin = dp(14) })
@@ -1670,6 +1765,7 @@ class MainActivity : Activity(), UiListener {
         val gen = LinearLayout(this)
         gen.orientation = LinearLayout.VERTICAL
         gen.background = rounded(surface, 16)
+        gen.elevation = dp(2).toFloat()
         gen.setPadding(dp(16), dp(12), dp(16), dp(12))
         gen.addView(label("Language and appearance", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         gen.addView(
@@ -1718,6 +1814,7 @@ class MainActivity : Activity(), UiListener {
         val lk = LinearLayout(this)
         lk.orientation = LinearLayout.VERTICAL
         lk.background = rounded(surface, 16)
+        lk.elevation = dp(2).toFloat()
         lk.setPadding(dp(16), dp(12), dp(16), dp(12))
         lk.addView(label("App lock", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         val lr = LinearLayout(this)
@@ -1770,6 +1867,7 @@ class MainActivity : Activity(), UiListener {
         val mc = LinearLayout(this)
         mc.orientation = LinearLayout.VERTICAL
         mc.background = rounded(surface, 16)
+        mc.elevation = dp(2).toFloat()
         mc.setPadding(dp(16), dp(12), dp(16), dp(12))
         mc.addView(label("Mesh network", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         mc.addView(label("Messages can hop through other phones to reach people who are out of range. Everything is end-to-end encrypted, so phones in the middle cannot read it.", 12f, gray).apply {
@@ -1808,6 +1906,7 @@ class MainActivity : Activity(), UiListener {
         val snd = LinearLayout(this)
         snd.orientation = LinearLayout.VERTICAL
         snd.background = rounded(surface, 16)
+        snd.elevation = dp(2).toFloat()
         snd.setPadding(dp(16), dp(12), dp(16), dp(12))
         snd.addView(label("Notifications and sounds", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         snd.addView(switchRow("Message sound", "msgSound"))
@@ -1820,6 +1919,7 @@ class MainActivity : Activity(), UiListener {
         val bgc = LinearLayout(this)
         bgc.orientation = LinearLayout.VERTICAL
         bgc.background = rounded(surface, 16)
+        bgc.elevation = dp(2).toFloat()
         bgc.setPadding(dp(16), dp(12), dp(16), dp(12))
         bgc.addView(label("Keep BT Chat running", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         bgc.addView(label("To get messages and calls when the app is closed, allow these:", 13f, gray).apply {
@@ -1842,6 +1942,7 @@ class MainActivity : Activity(), UiListener {
         val bk = LinearLayout(this)
         bk.orientation = LinearLayout.VERTICAL
         bk.background = rounded(surface, 16)
+        bk.elevation = dp(2).toFloat()
         bk.setPadding(dp(16), dp(12), dp(16), dp(12))
         bk.addView(label("Backup and sharing", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         bk.addView(btn("Back up chats", btnBg, btnFg) { exportBackupUi() }, lp(M, W).apply { topMargin = dp(8) })
@@ -1853,6 +1954,7 @@ class MainActivity : Activity(), UiListener {
         about.orientation = LinearLayout.VERTICAL
         about.gravity = Gravity.CENTER_HORIZONTAL
         about.background = rounded(surface, 16)
+        about.elevation = dp(2).toFloat()
         about.setPadding(dp(16), dp(14), dp(16), dp(14))
         about.addView(label("About", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
         val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "" }
@@ -2063,8 +2165,19 @@ class MainActivity : Activity(), UiListener {
             override fun getCount() = chatMsgs.size
             override fun getItem(i: Int): Any = chatMsgs[i]
             override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, p: ViewGroup?): View =
-                bubbleRow(chatMsgs[i], if (i > 0) chatMsgs[i - 1] else null)
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View {
+                val m = chatMsgs[i]
+                val r = bubbleRow(m, if (i > 0) chatMsgs[i - 1] else null)
+                if (i == chatMsgs.size - 1 && m.id != lastPopped) {
+                    lastPopped = m.id
+                    r.alpha = 0f
+                    r.translationX = dp(if (m.mine) 40 else -40).toFloat()
+                    r.translationY = dp(10).toFloat()
+                    r.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(260)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                }
+                return r
+            }
         }
         val lv = ListView(this)
         lv.divider = null
@@ -2139,8 +2252,14 @@ class MainActivity : Activity(), UiListener {
         input.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 val txt = s.toString().trim()
-                actionGlyph.kind = if (txt.isEmpty()) 2 else 5
-                actionGlyph.invalidate()
+                val nk = if (txt.isEmpty()) 2 else 5
+                if (actionGlyph.kind != nk) {
+                    actionGlyph.kind = nk
+                    actionGlyph.invalidate()
+                    action.animate().scaleX(1.18f).scaleY(1.18f).setDuration(80).withEndAction {
+                        action.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+                    }.start()
+                }
                 if (txt.isNotEmpty()) Hub.sendTyping(chatPeer)
             }
 
@@ -2539,6 +2658,7 @@ class MainActivity : Activity(), UiListener {
         gl.tint = fg
         b.addView(gl, FrameLayout.LayoutParams(dp(if (Hub.callVideo) 26 else 30), dp(if (Hub.callVideo) 26 else 30), Gravity.CENTER))
         b.setOnClickListener { click() }
+        pressable(b)
         col.addView(b, lp(dp(callSize()), dp(callSize())))
         col.addView(label(caption, if (Hub.callVideo) 11f else 13f, Color.WHITE).apply { setPadding(0, dp(8), 0, 0) })
         return col
@@ -2634,7 +2754,10 @@ class MainActivity : Activity(), UiListener {
         val top = LinearLayout(this)
         top.orientation = LinearLayout.VERTICAL
         top.gravity = Gravity.CENTER
-        top.addView(avatar(name, peer, 120, false))
+        val avWrap = FrameLayout(this)
+        avWrap.addView(PulseRings(this, st != 3), FrameLayout.LayoutParams(dp(260), dp(260), Gravity.CENTER))
+        avWrap.addView(avatar(name, peer, 120, false), FrameLayout.LayoutParams(dp(120), dp(120), Gravity.CENTER))
+        top.addView(avWrap, lp(dp(260), dp(260)))
         top.addView(label(name, 28f, Color.WHITE).apply {
             setTypeface(null, Typeface.BOLD)
             setPadding(0, dp(18), 0, dp(6))
@@ -2752,7 +2875,11 @@ class MainActivity : Activity(), UiListener {
             override fun getCount() = statusRows.size
             override fun getItem(i: Int): Any = statusRows[i]
             override fun getItemId(i: Int) = i.toLong()
-            override fun getView(i: Int, v: View?, p: ViewGroup?): View = statusRow(statusRows[i], i == 0)
+            override fun getView(i: Int, v: View?, p: ViewGroup?): View {
+                val r = statusRow(statusRows[i], i == 0)
+                staggerIn(r, i)
+                return r
+            }
         }
         lv.adapter = statusAdapter
         lv.setOnItemClickListener { _, _, pos, _ ->
@@ -2773,6 +2900,7 @@ class MainActivity : Activity(), UiListener {
         fab.background = circle(teal)
         fab.setOnClickListener { addStatusMenu() }
         popIn(fab)
+        pressable(fab)
         val flp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.END or Gravity.BOTTOM)
         flp.setMargins(0, 0, dp(18), dp(18))
         f.addView(fab, flp)
@@ -2951,6 +3079,26 @@ class MainActivity : Activity(), UiListener {
         close.setOnClickListener { closeStatus() }
         top.addView(close)
         root.addView(top, FrameLayout.LayoutParams(M, W, Gravity.TOP))
+        val segs = LinearLayout(this)
+        for (k in viewerList.indices) {
+            val seg = FrameLayout(this)
+            seg.setBackgroundColor(Color.parseColor("#55FFFFFF"))
+            if (k < viewerIdx) {
+                seg.setBackgroundColor(Color.WHITE)
+            } else if (k == viewerIdx) {
+                val fill = View(this)
+                fill.setBackgroundColor(Color.WHITE)
+                fill.pivotX = 0f
+                fill.scaleX = 0f
+                seg.addView(fill, FrameLayout.LayoutParams(M, M))
+                fill.animate().scaleX(1f).setDuration(5000)
+                    .setInterpolator(android.view.animation.LinearInterpolator()).start()
+            }
+            segs.addView(seg, lp(0, dp(3), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        val slp = FrameLayout.LayoutParams(M, dp(3), Gravity.TOP)
+        slp.setMargins(dp(8), dp(26), dp(8), 0)
+        root.addView(segs, slp)
 
         frame.addView(root, FrameLayout.LayoutParams(M, M))
         statusView = root
