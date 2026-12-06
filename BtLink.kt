@@ -1476,7 +1476,7 @@ object Hub {
             h.link.close()
             return
         }
-        if (h.link.outgoing && c0 == null && !h.manual && !flag("nearby", false) && !flag("tower", false)) {
+        if (h.link.outgoing && c0 == null && !h.manual && !flag("nearby", true) && !flag("tower", false)) {
             h.link.close()
             return
         }
@@ -1978,7 +1978,7 @@ object Hub {
                 waitKick(if (hasPlaceholders()) 15000L else 40000L)
             }
             val searching = hasPlaceholders()
-            if (!(flag("nearby", false) || searching) || !btReady() || !canScan()) continue
+            if (!(flag("nearby", true) || searching) || !btReady() || !canScan()) continue
             val window = if (searching) 60000L else 10 * 60 * 1000L
             var tries = 0
             for (d in scanOnce()) {
@@ -2040,7 +2040,7 @@ object Hub {
     private val seenS = HashSet<Long>()
     private val seenQ = java.util.ArrayDeque<Long>()
 
-    fun relayOn(): Boolean = flag("relay", false) || flag("tower", false)
+    fun relayOn(): Boolean = flag("relay", true) || flag("tower", false)
 
     private fun firstSeen(pkt: Long): Boolean = synchronized(seenS) {
         if (!seenS.add(pkt)) {

@@ -1212,7 +1212,27 @@ class MainActivity : Activity(), UiListener {
         }
         Hub.startService(this)
         refreshCurrent()
-        if (a != null && a.isEnabled) maybeAskBackground()
+        if (a != null && a.isEnabled) {
+            if (!Hub.flag("netAsked", false)) maybeAskNetwork() else maybeAskBackground()
+        }
+    }
+
+    /** First run: the phone joins the network (auto-connect + relay) and Android asks for the scan permission. */
+    private fun maybeAskNetwork() {
+        Hub.setFlag("netAsked", true)
+        dlg().setTitle(tr("Join the BT Chat network"))
+            .setMessage(tr("BT Chat connects to nearby phones automatically and passes encrypted messages between phones that are out of range. Your phone cannot read them. You can turn this off anytime in Me \u2192 Mesh network."))
+            .setCancelable(false)
+            .setPositiveButton(tr("Continue")) { _, _ ->
+                val perm = if (Build.VERSION.SDK_INT >= 31) Manifest.permission.BLUETOOTH_SCAN else Manifest.permission.ACCESS_FINE_LOCATION
+                if (Hub.hasScanPerm()) {
+                    afterLocationCheck { Hub.kick() }
+                } else {
+                    scanAfter = { Hub.kick() }
+                    requestPermissions(arrayOf(perm), 3)
+                }
+            }
+            .show()
     }
 
     private fun maybeAskBackground() {
@@ -1800,7 +1820,7 @@ class MainActivity : Activity(), UiListener {
         nr.setPadding(0, dp(10), 0, dp(2))
         nr.addView(label("Auto-connect to nearby users", 15f, ink), lp(0, W, 1f))
         val ns = Switch(this)
-        ns.isChecked = Hub.flag("nearby", false)
+        ns.isChecked = Hub.flag("nearby", true)
         ns.setOnCheckedChangeListener { _, on ->
             if (!on) {
                 Hub.setFlag("nearby", false)
@@ -1883,7 +1903,7 @@ class MainActivity : Activity(), UiListener {
         mc.addView(label("Messages can hop through other phones to reach people who are out of range. Everything is end-to-end encrypted, so phones in the middle cannot read it.", 12f, gray).apply {
             setPadding(0, dp(4), 0, dp(4))
         })
-        mc.addView(switchRowDef("Help the network by relaying for others", "relay", false) { HubService.refresh() })
+        mc.addView(switchRowDef("Help the network by relaying for others", "relay", true) { HubService.refresh() })
         val tw = LinearLayout(this)
         tw.gravity = Gravity.CENTER_VERTICAL
         tw.setPadding(0, dp(8), 0, dp(2))
@@ -4409,6 +4429,8 @@ object I18n {
         "How do I add a friend" to "دوست کیسے شامل کروں",
         "Tell me a joke" to "لطیفہ سناؤ",
         "Capital of Pakistan" to "پاکستان کا دارالحکومت",
-        "15% of 200" to "200 کا 15%"
+        "15% of 200" to "200 کا 15%",
+        "Join the BT Chat network" to "BT Chat نیٹ ورک میں شامل ہوں",
+        "BT Chat connects to nearby phones automatically and passes encrypted messages between phones that are out of range. Your phone cannot read them. You can turn this off anytime in Me \u2192 Mesh network." to "BT Chat قریبی فونز سے خود جڑتی ہے اور رینج سے باہر فونز کے درمیان انکرپٹڈ میسیج آگے پہنچاتی ہے۔ آپ کا فون انہیں پڑھ نہیں سکتا۔ آپ اسے کسی بھی وقت Me \u2192 مَیش نیٹ ورک میں بند کر سکتے ہیں۔"
     )
 }
