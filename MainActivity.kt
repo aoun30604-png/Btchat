@@ -366,6 +366,40 @@ class PulseRings(ctx: Context, private val active: Boolean) : View(ctx) {
 }
 
 /** Opening animation: Bluetooth messages between two chats + a plane flying around the world. */
+class IconBtn(ctx: Context, private val kind: Int) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        p.style = Paint.Style.FILL
+        p.color = Color.argb(70, 0, 0, 0)
+        c.drawCircle(w / 2, h / 2, minOf(w, h) / 2, p)
+        p.color = Color.WHITE
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        p.strokeWidth = w * 0.07f
+        val cx = w / 2
+        val cy = h / 2
+        val u = w * 0.2f
+        if (kind == 0) {
+            c.drawLine(cx - u * 1.1f, cy - u * 0.9f, cx + u * 1.1f, cy - u * 0.9f, p)
+            c.drawLine(cx - u * 0.4f, cy - u * 1.3f, cx + u * 0.4f, cy - u * 1.3f, p)
+            val body = Path()
+            body.moveTo(cx - u * 0.9f, cy - u * 0.9f)
+            body.lineTo(cx - u * 0.7f, cy + u * 1.3f)
+            body.lineTo(cx + u * 0.7f, cy + u * 1.3f)
+            body.lineTo(cx + u * 0.9f, cy - u * 0.9f)
+            c.drawPath(body, p)
+            c.drawLine(cx - u * 0.3f, cy - u * 0.3f, cx - u * 0.25f, cy + u * 0.8f, p)
+            c.drawLine(cx + u * 0.3f, cy - u * 0.3f, cx + u * 0.25f, cy + u * 0.8f, p)
+        } else {
+            c.drawLine(cx - u, cy - u, cx + u, cy + u, p)
+            c.drawLine(cx + u, cy - u, cx - u, cy + u, p)
+        }
+    }
+}
+
 class SplashView(ctx: Context) : View(ctx) {
     private var t = 0f
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -2966,6 +3000,69 @@ class MainActivity : Activity(), UiListener {
     private var viewerList = ArrayList<Status>()
     private var viewerIdx = 0
     private val viewerNext = Runnable { nextStatus() }
+    private var viewerAnim: android.animation.ObjectAnimator? = null
+    private var viewerHeld = false
+
+    private fun holdTap(v: View, onTap: () -> Unit) {
+        val holdRun = Runnable {
+            viewerHeld = true
+            handler.removeCallbacks(viewerNext)
+            viewerAnim?.pause()
+        }
+        v.setOnTouchListener { _, e ->
+            when (e.action) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    viewerHeld = false
+                    handler.postDelayed(holdRun, 300)
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(holdRun)
+                    if (viewerHeld) {
+                        viewerHeld = false
+                        val a = viewerAnim
+                        if (a != null) {
+                            val rest = (5000L - a.currentPlayTime).coerceAtLeast(300L)
+                            a.resume()
+                            handler.postDelayed(viewerNext, rest)
+                        }
+                    } else if (e.action == android.view.MotionEvent.ACTION_UP) {
+                        onTap()
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    private fun confirmDeleteStatus(s: Status) {
+        handler.removeCallbacks(viewerNext)
+        viewerAnim?.pause()
+        val resume = {
+            val a = viewerAnim
+            if (a != null && statusView != null) {
+                val rest = (5000L - a.currentPlayTime).coerceAtLeast(300L)
+                a.resume()
+                handler.postDelayed(viewerNext, rest)
+            }
+        }
+        dlg().setTitle(tr("Delete this status?"))
+            .setMessage(tr("It will be removed for you and for everyone."))
+            .setPositiveButton(tr("Delete")) { _, _ ->
+                Hub.deleteMyStatus(s)
+                viewerList.removeAt(viewerIdx)
+                if (viewerList.isEmpty()) {
+                    closeStatus()
+                    toast(tr("Status deleted"))
+                } else {
+                    if (viewerIdx >= viewerList.size) viewerIdx = viewerList.size - 1
+                    showStatusItem()
+                    toast(tr("Status deleted"))
+                }
+            }
+            .setNegativeButton(tr("Cancel")) { _, _ -> resume() }
+            .setOnCancelListener { resume() }
+            .show()
+    }
 
     private fun buildStatus(): View {
         val f = FrameLayout(this)
@@ -3109,6 +3206,8 @@ class MainActivity : Activity(), UiListener {
 
     private fun showStatusItem() {
         handler.removeCallbacks(viewerNext)
+        viewerAnim?.cancel()
+        viewerAnim = null
         val s = viewerList[viewerIdx]
         val old = statusView
         if (old != null) frame.removeView(old)
@@ -3140,9 +3239,9 @@ class MainActivity : Activity(), UiListener {
         // tap left third = previous, right two thirds = next
         val zones = LinearLayout(this)
         val left = View(this)
-        left.setOnClickListener { prevStatus() }
+        holdTap(left) { prevStatus() }
         val right = View(this)
-        right.setOnClickListener { nextStatus() }
+        holdTap(right) { nextStatus() }
         zones.addView(left, lp(0, M, 1f))
         zones.addView(right, lp(0, M, 2f))
         root.addView(zones, FrameLayout.LayoutParams(M, M))
@@ -3161,24 +3260,13 @@ class MainActivity : Activity(), UiListener {
         top.addView(col, lp(0, W, 1f))
         top.addView(label((viewerIdx + 1).toString() + "/" + viewerList.size, 13f, Color.WHITE))
         if (s.mine) {
-            val del = label("\uD83D\uDDD1", 20f, Color.WHITE)
-            del.setPadding(dp(14), 0, dp(6), 0)
-            del.setOnClickListener {
-                Hub.deleteMyStatus(s)
-                viewerList.removeAt(viewerIdx)
-                if (viewerList.isEmpty()) {
-                    closeStatus()
-                } else {
-                    if (viewerIdx >= viewerList.size) viewerIdx = viewerList.size - 1
-                    showStatusItem()
-                }
-            }
-            top.addView(del)
+            val del = IconBtn(this, 0)
+            del.setOnClickListener { confirmDeleteStatus(s) }
+            top.addView(del, lp(dp(38), dp(38)).apply { setMargins(dp(8), 0, dp(4), 0) })
         }
-        val close = label("\u2716", 20f, Color.WHITE)
-        close.setPadding(dp(14), 0, dp(4), 0)
+        val close = IconBtn(this, 1)
         close.setOnClickListener { closeStatus() }
-        top.addView(close)
+        top.addView(close, lp(dp(38), dp(38)).apply { setMargins(dp(4), 0, 0, 0) })
         root.addView(top, FrameLayout.LayoutParams(M, W, Gravity.TOP))
         val segs = LinearLayout(this)
         for (k in viewerList.indices) {
@@ -3192,8 +3280,12 @@ class MainActivity : Activity(), UiListener {
                 fill.pivotX = 0f
                 fill.scaleX = 0f
                 seg.addView(fill, FrameLayout.LayoutParams(M, M))
-                fill.animate().scaleX(1f).setDuration(5000)
-                    .setInterpolator(android.view.animation.LinearInterpolator()).start()
+                val oa = android.animation.ObjectAnimator.ofFloat(fill, "scaleX", 0f, 1f)
+                oa.duration = 5000
+                oa.interpolator = android.view.animation.LinearInterpolator()
+                viewerAnim?.cancel()
+                viewerAnim = oa
+                oa.start()
             }
             segs.addView(seg, lp(0, dp(3), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
         }
@@ -4246,6 +4338,9 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Delete this status?" to "کیا یہ اسٹیٹس حذف کریں؟",
+        "It will be removed for you and for everyone." to "یہ آپ کے اور سب کے لیے ہٹ جائے گا۔",
+        "Status deleted" to "اسٹیٹس حذف ہو گیا",
         "Copied" to "کاپی ہو گیا",
         "Send" to "بھیجیں",
         "Take photo" to "تصویر کھینچیں",
