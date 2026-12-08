@@ -1766,6 +1766,23 @@ object Hub {
                     aiText(if (ur) "سیکھ لیا! اب مجھے " + db.kbCount() + " چیزیں یاد ہیں جو آپ نے سکھائیں۔" else "Learned! I now remember " + db.kbCount() + " things you taught me.")
                     return@Thread
                 }
+                val xt = Xlate.parse(text, low)
+                if (xt != null) {
+                    if (xt.second.isBlank()) {
+                        aiText(if (ur) "اس طرح لکھیں: translate to urdu: Hello how are you\nیا: اردو ترجمہ: Good morning" else "Write it like this: translate to urdu: Hello how are you")
+                    } else {
+                        Xlate.translate(xt.second, xt.first.code) { res, err ->
+                            if (res != null) aiText((if (ur) xt.first.ur else xt.first.en) + ":\n" + res)
+                            else aiText(if (ur) (when (err) {
+                                "Needs internet once to download this language pack (about 30 MB)." -> "اس زبان کا پیک (تقریباً 30 MB) ایک بار ڈاؤن لوڈ کرنے کے لیے انٹرنیٹ چاہیے۔ Me ← Offline translation میں جا کر ڈاؤن لوڈ کریں۔"
+                                "Could not detect the language of this text." -> "متن کی زبان پہچان نہیں سکا۔"
+                                "This language is not supported offline." -> "یہ زبان آف لائن سپورٹ نہیں۔"
+                                else -> "ترجمہ نہیں ہو سکا۔"
+                            }) else (err ?: "Translation failed."))
+                        }
+                    }
+                    return@Thread
+                }
                 val tokens = low.split(Regex("[^a-z]+")).toSet()
 
                 if (ImageGen.isModify(low)) {
@@ -3396,6 +3413,141 @@ cake|🎂|کیک|food|many colors|celebrations|People often eat cake on birthday
         p.textAlign = Paint.Align.RIGHT
         c.drawText("FSA AI", w - 40f, h - 40f, p)
         return bmp
+    }
+}
+
+// ======================= Offline translation (Google ML Kit, language packs downloaded once) =======================
+
+object Xlate {
+    class L(val code: String, val en: String, val ur: String, val alias: String)
+
+    val langs = listOf(
+        L("en", "English", "انگریزی", "english,انگریزی,انگلش,انگلیش"),
+        L("ur", "Urdu", "اردو", "urdu,اردو"),
+        L("ar", "Arabic", "عربی", "arabic,عربی"),
+        L("hi", "Hindi", "ہندی", "hindi,ہندی"),
+        L("fa", "Persian", "فارسی", "persian,farsi,فارسی"),
+        L("tr", "Turkish", "ترکی", "turkish,ترکی"),
+        L("fr", "French", "فرانسیسی", "french,فرانسیسی,فرانسیسی"),
+        L("de", "German", "جرمن", "german,جرمن"),
+        L("es", "Spanish", "ہسپانوی", "spanish,ہسپانوی,سپینش"),
+        L("zh", "Chinese", "چینی", "chinese,چینی"),
+        L("ru", "Russian", "روسی", "russian,روسی"),
+        L("bn", "Bengali", "بنگالی", "bengali,bangla,بنگالی"),
+        L("ja", "Japanese", "جاپانی", "japanese,جاپانی"),
+        L("ko", "Korean", "کورین", "korean,کورین,کوریائی"),
+        L("it", "Italian", "اطالوی", "italian,اطالوی"),
+        L("pt", "Portuguese", "پرتگالی", "portuguese,پرتگالی")
+    )
+
+    fun findLang(low: String): L? {
+        var best: L? = null
+        var bl = 0
+        for (l in langs) for (a in l.alias.split(",")) {
+            if (a.isNotEmpty() && low.contains(a) && a.length > bl) {
+                best = l
+                bl = a.length
+            }
+        }
+        return best
+    }
+
+    /** "translate to urdu: hello", "اردو ترجمہ: hello". Returns target language and the text (may be empty). */
+    fun parse(text: String, low: String): Pair<L, String>? {
+        val isT = low.startsWith("translate") || low.contains("ترجمہ") || low.contains("tarjuma")
+        if (!isT) return null
+        val colon = text.indexOf(':')
+        val head = if (colon >= 0) low.substring(0, colon) else low
+        val lg = findLang(head) ?: findLang(low) ?: return null
+        var body: String
+        if (colon >= 0) {
+            body = text.substring(colon + 1).trim()
+        } else {
+            body = text
+            for (a in lg.alias.split(",")) body = body.replace(a, " ", ignoreCase = true)
+            body = body.replace(Regex("(?i)\\b(translate|to|into|in)\\b"), " ")
+            for (w in listOf("ترجمہ", "کا", "میں", "کریں", "کرو", "کر دو", "کر دیں")) body = body.replace(w, " ")
+            body = body.replace(Regex("\\s+"), " ").trim()
+        }
+        return Pair(lg, body)
+    }
+
+    fun translate(text: String, target: String, done: (String?, String?) -> Unit) {
+        try {
+            com.google.mlkit.nl.languageid.LanguageIdentification.getClient().identifyLanguage(text)
+                .addOnSuccessListener { code ->
+                    if (code == "und") {
+                        done(null, "Could not detect the language of this text.")
+                        return@addOnSuccessListener
+                    }
+                    val src = com.google.mlkit.nl.translate.TranslateLanguage.fromLanguageTag(code)
+                    val tgt = com.google.mlkit.nl.translate.TranslateLanguage.fromLanguageTag(target)
+                    if (src == null || tgt == null) {
+                        done(null, "This language is not supported offline.")
+                        return@addOnSuccessListener
+                    }
+                    if (src == tgt) {
+                        done(text, null)
+                        return@addOnSuccessListener
+                    }
+                    val opts = com.google.mlkit.nl.translate.TranslatorOptions.Builder()
+                        .setSourceLanguage(src).setTargetLanguage(tgt).build()
+                    val tr = com.google.mlkit.nl.translate.Translation.getClient(opts)
+                    tr.downloadModelIfNeeded(com.google.mlkit.common.model.DownloadConditions.Builder().build())
+                        .addOnSuccessListener {
+                            tr.translate(text)
+                                .addOnSuccessListener { r ->
+                                    done(r, null)
+                                    tr.close()
+                                }
+                                .addOnFailureListener {
+                                    done(null, "Translation failed.")
+                                    tr.close()
+                                }
+                        }
+                        .addOnFailureListener {
+                            done(null, "Needs internet once to download this language pack (about 30 MB).")
+                            tr.close()
+                        }
+                }
+                .addOnFailureListener { done(null, "Translation failed.") }
+        } catch (e: Throwable) {
+            done(null, "Translation failed.")
+        }
+    }
+
+    private fun mgr() = com.google.mlkit.common.model.RemoteModelManager.getInstance()
+
+    fun downloaded(done: (Set<String>) -> Unit) {
+        try {
+            mgr().getDownloadedModels(com.google.mlkit.nl.translate.TranslateRemoteModel::class.java)
+                .addOnSuccessListener { set -> done(set.map { it.language }.toSet()) }
+                .addOnFailureListener { done(emptySet()) }
+        } catch (e: Throwable) {
+            done(emptySet())
+        }
+    }
+
+    fun download(code: String, done: (Boolean) -> Unit) {
+        try {
+            val model = com.google.mlkit.nl.translate.TranslateRemoteModel.Builder(code).build()
+            mgr().download(model, com.google.mlkit.common.model.DownloadConditions.Builder().build())
+                .addOnSuccessListener { done(true) }
+                .addOnFailureListener { done(false) }
+        } catch (e: Throwable) {
+            done(false)
+        }
+    }
+
+    fun delete(code: String, done: () -> Unit) {
+        try {
+            val model = com.google.mlkit.nl.translate.TranslateRemoteModel.Builder(code).build()
+            mgr().deleteDownloadedModel(model)
+                .addOnSuccessListener { done() }
+                .addOnFailureListener { done() }
+        } catch (e: Throwable) {
+            done()
+        }
     }
 }
 

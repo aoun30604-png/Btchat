@@ -1981,6 +1981,18 @@ class MainActivity : Activity(), UiListener {
         mc.addView(btn("People in the network", btnBg, btnFg) { showMeshPeers() }, lp(M, W).apply { topMargin = dp(6) })
         col.addView(mc, lp(M, W).apply { topMargin = dp(14) })
 
+        val xc = LinearLayout(this)
+        xc.orientation = LinearLayout.VERTICAL
+        xc.background = rounded(surface, 16)
+        xc.elevation = dp(2).toFloat()
+        xc.setPadding(dp(16), dp(12), dp(16), dp(12))
+        xc.addView(label("Offline translation", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        xc.addView(label("Download a language once (about 30 MB each). After that, translating works without internet: long-press any message and choose Translate, or ask FSA AI.", 12f, gray).apply {
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        xc.addView(btn("Language packs", btnBg, btnFg) { showPacks() }, lp(M, W).apply { topMargin = dp(6) })
+        col.addView(xc, lp(M, W).apply { topMargin = dp(14) })
+
         val snd = LinearLayout(this)
         snd.orientation = LinearLayout.VERTICAL
         snd.background = rounded(surface, 16)
@@ -2715,6 +2727,53 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
+    private fun translateMsg(m: Msg) {
+        val items = Xlate.langs
+        val ur = Hub.lang() == "ur"
+        val labels = items.map { if (ur) it.ur else it.en }.toTypedArray()
+        dlg().setTitle(tr("Translate to")).setItems(labels) { _, w ->
+            toast("Translating...")
+            Xlate.translate(m.text, items[w].code) { res, err ->
+                if (res != null) {
+                    dlg().setTitle(tr("Translation")).setMessage(res)
+                        .setPositiveButton(tr("Copy")) { _, _ ->
+                            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("translation", res))
+                            toast("Copied")
+                        }
+                        .setNegativeButton(tr("Close"), null)
+                        .show()
+                } else toast(err ?: "Translation failed.")
+            }
+        }.show()
+    }
+
+    private fun showPacks() {
+        Xlate.downloaded { have ->
+            val ur = Hub.lang() == "ur"
+            val items = Xlate.langs.filter { it.code != "en" }
+            val labels = items.map {
+                (if (have.contains(it.code)) "\u2713 " else "") + (if (ur) it.ur else it.en) + " - " +
+                    tr(if (have.contains(it.code)) "Downloaded - tap to delete" else "Tap to download (about 30 MB)")
+            }.toTypedArray()
+            dlg().setTitle(tr("Language packs")).setItems(labels) { _, w ->
+                val l = items[w]
+                if (have.contains(l.code)) {
+                    Xlate.delete(l.code) {
+                        toast("Language pack deleted")
+                        showPacks()
+                    }
+                } else {
+                    toast("Downloading...")
+                    Xlate.download(l.code) { ok ->
+                        toast(if (ok) "Language pack ready" else "Download failed. Check your internet.")
+                        showPacks()
+                    }
+                }
+            }.setNegativeButton(tr("Close"), null).show()
+        }
+    }
+
     private fun msgMenu(m: Msg) {
         val keys = ArrayList<String>()
         keys.add("Reply")
@@ -2723,6 +2782,7 @@ class MainActivity : Activity(), UiListener {
         if (m.isFile && m.progress >= 100) keys.add("Save to phone")
         if (m.isFile && m.mine && m.progress < 100) keys.add("Cancel sending")
         if (!m.isFile || m.progress >= 100) keys.add("Forward")
+        if (!m.isFile && m.text.isNotBlank()) keys.add("Translate")
         keys.add("Delete")
         val labels = keys.map { tr(it) }.toTypedArray()
         dlg()
@@ -2734,6 +2794,7 @@ class MainActivity : Activity(), UiListener {
                         toast("Copied")
                     }
                     "Reply" -> setReply(m)
+                    "Translate" -> translateMsg(m)
                     "Forward" -> forwardMsg(m)
                     "Share / Email" -> shareMsg(m)
                     "Save to phone" -> saveToPhone(m)
@@ -4338,6 +4399,24 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Offline translation" to "آف لائن ترجمہ",
+        "Download a language once (about 30 MB each). After that, translating works without internet: long-press any message and choose Translate, or ask FSA AI." to "کوئی زبان ایک بار ڈاؤن لوڈ کریں (ہر ایک تقریباً 30 MB)۔ اس کے بعد ترجمہ انٹرنیٹ کے بغیر چلتا ہے: کسی میسج کو دبائے رکھیں اور Translate چنیں، یا FSA AI سے کہیں۔",
+        "Language packs" to "زبان کے پیکس",
+        "Translate" to "ترجمہ کریں",
+        "Translate to" to "کس زبان میں ترجمہ؟",
+        "Translation" to "ترجمہ",
+        "Translating..." to "ترجمہ ہو رہا ہے...",
+        "Close" to "بند کریں",
+        "Downloaded - tap to delete" to "ڈاؤن لوڈ شدہ - ہٹانے کے لیے دبائیں",
+        "Tap to download (about 30 MB)" to "ڈاؤن لوڈ کے لیے دبائیں (تقریباً 30 MB)",
+        "Downloading..." to "ڈاؤن لوڈ ہو رہا ہے...",
+        "Language pack ready" to "زبان کا پیک تیار ہے",
+        "Language pack deleted" to "زبان کا پیک ہٹا دیا",
+        "Download failed. Check your internet." to "ڈاؤن لوڈ نہیں ہوا۔ انٹرنیٹ چیک کریں۔",
+        "Needs internet once to download this language pack (about 30 MB)." to "اس زبان کا پیک (تقریباً 30 MB) ایک بار ڈاؤن لوڈ کرنے کے لیے انٹرنیٹ چاہیے۔",
+        "Could not detect the language of this text." to "متن کی زبان پہچان نہیں سکا۔",
+        "This language is not supported offline." to "یہ زبان آف لائن سپورٹ نہیں۔",
+        "Translation failed." to "ترجمہ نہیں ہو سکا۔",
         "Delete this status?" to "کیا یہ اسٹیٹس حذف کریں؟",
         "It will be removed for you and for everyone." to "یہ آپ کے اور سب کے لیے ہٹ جائے گا۔",
         "Status deleted" to "اسٹیٹس حذف ہو گیا",
