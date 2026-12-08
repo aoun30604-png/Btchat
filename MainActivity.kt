@@ -1491,6 +1491,19 @@ class MainActivity : Activity(), UiListener {
             else -> c.addView(buildMe(), FrameLayout.LayoutParams(M, M))
         }
         if (c.childCount > 0) fadeIn(c.getChildAt(0))
+        val pill = label("\u2728 FSA AI", 13f, Color.WHITE)
+        pill.gravity = Gravity.CENTER
+        pill.setTypeface(null, Typeface.BOLD)
+        pill.setPadding(dp(14), 0, dp(14), 0)
+        val pillBg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB")))
+        pillBg.cornerRadius = dp(18).toFloat()
+        pill.background = pillBg
+        pill.elevation = dp(4).toFloat()
+        pill.setOnClickListener { showChat(Hub.AI_ID) }
+        pressable(pill)
+        val plp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(36), Gravity.START or Gravity.BOTTOM)
+        plp.setMargins(dp(16), 0, 0, dp(22))
+        c.addView(pill, plp)
         updateBadge()
         updateHomeSub()
     }
@@ -1543,6 +1556,7 @@ class MainActivity : Activity(), UiListener {
         val flp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.END or Gravity.BOTTOM)
         flp.setMargins(0, 0, dp(18), dp(18))
         f.addView(fab, flp)
+
         reloadContacts()
         return f
     }

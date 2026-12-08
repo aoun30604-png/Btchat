@@ -1706,6 +1706,8 @@ object Hub {
         return n
     }
 
+    @Volatile var lastThing: Things.Thing? = null
+
     private fun aiPost(r: Msg) {
         db.saveMsg(r)
         if (ui?.isViewing(AI_ID) == true) markRead(AI_ID)
@@ -1715,6 +1717,31 @@ object Hub {
         }
         ui?.onContactsChanged()
         ui?.onMessagesChanged(AI_ID)
+    }
+
+    private fun aiText(t: String) {
+        val r = Msg(newId(), false, t)
+        r.peerId = AI_ID
+        r.unread = true
+        aiPost(r)
+    }
+
+    private fun aiImage(bmp: Bitmap) {
+        val dir = receivedDir(app)
+        dir.mkdirs()
+        val f = File(dir, "ai_" + System.currentTimeMillis() + ".jpg")
+        FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        bmp.recycle()
+        val im = Msg(newId(), false, "")
+        im.peerId = AI_ID
+        im.isFile = true
+        im.fileName = "FSA-AI-picture.jpg"
+        im.fileSize = f.length()
+        im.fileKind = 1
+        im.progress = 100
+        im.path = f.absolutePath
+        im.unread = true
+        aiPost(im)
     }
 
     private fun aiChat(text: String, reply: Msg?) {
@@ -1736,45 +1763,60 @@ object Hub {
                 val learn = Regex("^(learn|teach|سیکھو|یاد رکھو)\\s*[:：]\\s*(.+?)\\s*(=>|=|\\|)\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(text.trim())
                 if (learn != null) {
                     db.kbAdd(learn.groupValues[2].trim(), learn.groupValues[4].trim())
-                    val r = Msg(newId(), false, if (ur) "سیکھ لیا! اب مجھے " + db.kbCount() + " چیزیں یاد ہیں جو آپ نے سکھائیں۔" else "Learned! I now remember " + db.kbCount() + " things you taught me.")
-                    r.peerId = AI_ID
-                    r.unread = true
-                    aiPost(r)
+                    aiText(if (ur) "سیکھ لیا! اب مجھے " + db.kbCount() + " چیزیں یاد ہیں جو آپ نے سکھائیں۔" else "Learned! I now remember " + db.kbCount() + " things you taught me.")
                     return@Thread
                 }
-                if (ImageGen.isRequest(low)) {
-                    val bmp = ImageGen.render(text)
-                    if (bmp != null) {
-                        val dir = receivedDir(app)
-                        dir.mkdirs()
-                        val f = File(dir, "ai_" + System.currentTimeMillis() + ".jpg")
-                        FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-                        bmp.recycle()
-                        val im = Msg(newId(), false, "")
-                        im.peerId = AI_ID
-                        im.isFile = true
-                        im.fileName = "FSA-AI-picture.jpg"
-                        im.fileSize = f.length()
-                        im.fileKind = 1
-                        im.progress = 100
-                        im.path = f.absolutePath
-                        im.unread = true
-                        aiPost(im)
-                        return@Thread
+                val tokens = low.split(Regex("[^a-z]+")).toSet()
+
+                if (ImageGen.isModify(low)) {
+                    if (ImageGen.modify(low)) {
+                        val sc = ImageGen.last
+                        if (sc != null) {
+                            aiText(if (ur) "ٹھیک ہے، تبدیل کر دیا:" else "Done, I changed it:")
+                            aiImage(ImageGen.draw(sc))
+                            aiText(ImageGen.describe(sc, ur))
+                        }
+                    } else {
+                        aiText(if (ur) "مجھے سمجھ نہیں آئی کہ کیا بدلنا ہے۔ مثلاً: make it night، add a boat، remove the house۔" else "I did not understand what to change. For example: make it night, add a boat, remove the house.")
                     }
-                    if (low.contains("draw") || low.contains("ڈرا") || low.contains("تصویر") || low.contains("image") || low.contains("picture")) {
-                        val r = Msg(newId(), false, ImageGen.let { FsaAi.drawHelp(ur) })
-                        r.peerId = AI_ID
-                        r.unread = true
-                        aiPost(r)
+                    return@Thread
+                }
+                if (ImageGen.isDescribe(low)) {
+                    val sc = ImageGen.last
+                    if (sc != null) {
+                        aiText(ImageGen.describe(sc, ur))
                         return@Thread
                     }
                 }
-                val ans = FsaAi.answer(text, lang(), app) { kbBest(it) }
-                val r = Msg(newId(), false, ans)
-                r.peerId = AI_ID
-                r.unread = true
-                aiPost(r)
+                if (ImageGen.isRequest(low)) {
+                    val before = ImageGen.last
+                    val bmp = ImageGen.render(text)
+                    if (bmp != null) {
+                        aiImage(bmp)
+                        val sc = ImageGen.last
+                        if (sc != null && sc !== before) aiText(ImageGen.describe(sc, ur))
+                        return@Thread
+                    }
+                    val th = Things.find(low)
+                    if (th != null) {
+                        lastThing = th
+                        aiImage(Things.card(th))
+                        aiText(Things.answer(th, "", ur))
+                        return@Thread
+                    }
+                    aiText(FsaAi.drawHelp(ur))
+                    return@Thread
+                }
+                var ans = FsaAi.tryAnswer(text, lang(), app) { kbBest(it) }
+                if (ans == null) {
+                    var th = Things.find(low)
+                    if (th == null && (tokens.contains("it") || tokens.contains("this") || tokens.contains("that") || tokens.contains("its") || low.contains("اس") || low.contains("یہ"))) th = lastThing
+                    if (th != null) {
+                        lastThing = th
+                        ans = Things.answer(th, low, ur)
+                    }
+                }
+                aiText(ans ?: FsaAi.fallback(ur))
             } catch (_: Exception) {
             }
         }.start()
@@ -2777,6 +2819,84 @@ object ImageGen {
 
     private fun has(low: String, vararg k: String): Boolean = k.any { low.contains(it) }
 
+    class Scene(
+        var night: Boolean, var sunset: Boolean, var sea: Boolean, var mount: Boolean, var forest: Boolean,
+        var house: Boolean, var flower: Boolean, var boat: Boolean, var generic: Boolean, var abstract: Boolean
+    )
+
+    @Volatile var last: Scene? = null
+
+    fun sceneFrom(low: String): Scene? {
+        val s = Scene(
+            has(low, "night", "moon", "stars", "رات", "چاند", "ستارے"),
+            has(low, "sunset", "sunrise", "dawn", "evening", "شام", "غروب", "طلوع"),
+            has(low, "sea", "ocean", "beach", "wave", "river", "سمندر", "ساحل", "دریا"),
+            has(low, "mountain", "hill", "valley", "پہاڑ"),
+            has(low, "forest", "tree", "jungle", "درخت", "جنگل"),
+            has(low, "house", "home", "گھر", "مکان"),
+            has(low, "flower", "rose", "پھول", "گلاب"),
+            has(low, "boat", "ship", "کشتی"),
+            has(low, "landscape", "nature", "scene", "sky", "منظر", "آسمان", "قدرتی"),
+            has(low, "pattern", "abstract", "gradient", "background", "wallpaper", "رنگ")
+        )
+        return if (s.night || s.sunset || s.sea || s.mount || s.forest || s.house || s.flower || s.boat || s.generic || s.abstract) s else null
+    }
+
+    fun isModify(low: String): Boolean = last != null && !has(low, "draw", "ڈرا") &&
+        has(low, "make it", "change", "add ", "remove", "without", "turn it", "put ", "اسے", "بدل", "ہٹا", "شامل", "لگا", "نکال")
+
+    fun describe(sc: Scene, ur: Boolean): String {
+        val parts = ArrayList<String>()
+        if (ur) {
+            parts.add(if (sc.night) "چاند اور ستاروں والا رات کا آسمان" else if (sc.sunset) "غروبِ آفتاب کا آسمان" else "نیلا آسمان، سورج اور بادل")
+            parts.add(if (sc.sea) "لہروں والا سمندر" else "پہاڑ اور ہری زمین")
+            if (sc.forest) parts.add("درخت")
+            if (sc.house) parts.add("ایک گھر")
+            if (sc.flower) parts.add("ایک پھول")
+            if (sc.boat) parts.add("ایک کشتی")
+            return "اس تصویر میں ہے: " + parts.joinToString("، ") + "۔"
+        }
+        parts.add(if (sc.night) "a night sky with the moon and stars" else if (sc.sunset) "a sunset sky" else "a blue sky with the sun and clouds")
+        parts.add(if (sc.sea) "the sea with waves" else "mountains and green land")
+        if (sc.forest) parts.add("trees")
+        if (sc.house) parts.add("a house")
+        if (sc.flower) parts.add("a flower")
+        if (sc.boat) parts.add("a boat")
+        return "This picture shows " + parts.joinToString(", ") + "."
+    }
+
+    fun isDescribe(low: String): Boolean = last != null &&
+        has(low, "what is in", "what's in", "whats in", "describe", "what do you see", "اس میں کیا", "تصویر میں کیا", "کیا بنا")
+
+    /** Changes the last picture according to the message. Returns false when nothing could be changed. */
+    fun modify(low: String): Boolean {
+        val sc = last ?: return false
+        val before = describe(sc, false)
+        val remove = has(low, "remove", "without", "delete", "ہٹا", "نکال")
+        if (has(low, "night", "رات")) {
+            sc.night = true
+            sc.sunset = false
+        }
+        if ((has(low, "daytime", "day time", "day", "دن")) && !has(low, "today")) {
+            sc.night = false
+            sc.sunset = false
+        }
+        if (has(low, "sunset", "sunrise", "غروب")) {
+            sc.sunset = true
+            sc.night = false
+        }
+        if (has(low, "sea", "ocean", "beach", "سمندر", "ساحل")) sc.sea = !remove
+        if (has(low, "mountain", "hill", "پہاڑ")) sc.mount = !remove
+        if (has(low, "tree", "forest", "درخت", "جنگل")) sc.forest = !remove
+        if (has(low, "house", "home", "گھر")) sc.house = !remove
+        if (has(low, "flower", "rose", "پھول")) sc.flower = !remove
+        if (has(low, "boat", "ship", "کشتی")) {
+            sc.boat = !remove
+            if (!remove) sc.sea = true
+        }
+        return describe(sc, false) != before
+    }
+
     private fun star(c: Canvas, p: Paint, cx: Float, cy: Float, r: Float, rot: Float) {
         val path = Path()
         for (i in 0 until 10) {
@@ -2860,18 +2980,23 @@ object ImageGen {
         val quoted = Regex("[\"\u201C\u201D]([^\"\u201C\u201D]{1,90})[\"\u201C\u201D]").find(text)
         if (quoted != null) return poster(quoted.groupValues[1], w, h)
 
-        val night = has(low, "night", "moon", "stars", "رات", "چاند", "ستارے")
-        val sunset = has(low, "sunset", "sunrise", "dawn", "evening", "شام", "غروب", "طلوع")
-        val sea = has(low, "sea", "ocean", "beach", "wave", "river", "سمندر", "ساحل", "دریا")
-        val mount = has(low, "mountain", "hill", "valley", "پہاڑ")
-        val forest = has(low, "forest", "tree", "jungle", "درخت", "جنگل")
-        val house = has(low, "house", "home", "گھر", "مکان")
-        val flower = has(low, "flower", "rose", "پھول", "گلاب")
-        val boat = has(low, "boat", "ship", "کشتی")
-        val generic = has(low, "landscape", "nature", "scene", "sky", "منظر", "آسمان", "کدرتی")
-        val abstract = has(low, "pattern", "abstract", "gradient", "background", "wallpaper", "رنگ")
-        if (!(night || sunset || sea || mount || forest || house || flower || boat || generic || abstract)) return null
+        val sc = sceneFrom(low) ?: return null
+        last = sc
+        return draw(sc)
+    }
 
+    fun draw(sc: Scene): Bitmap {
+        val w = 1024
+        val h = 1024
+        val night = sc.night
+        val sunset = sc.sunset
+        val sea = sc.sea
+        val mount = sc.mount
+        val forest = sc.forest
+        val house = sc.house
+        val flower = sc.flower
+        val boat = sc.boat
+        val abstract = sc.abstract
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -3062,6 +3187,214 @@ object ImageGen {
         p.textSize = 28f
         p.textAlign = Paint.Align.RIGHT
         c.drawText("FSA AI", W - 36f, H - 36f, p)
+        return bmp
+    }
+}
+
+// ======================= FSA AI library of things (facts + picture cards) =======================
+
+object Things {
+    class Thing(val key: String, val emoji: String, val ur: String, val kind: String, val color: String, val home: String, val fact: String)
+
+    private val DATA = """
+lion|🦁|شیر|big cat (mammal)|golden-brown|African savannas and the Gir forest in India|Lions live in groups called prides and the male has a mane.
+tiger|🐯|ببر|big cat (mammal)|orange with black stripes|forests of Asia|Every tiger has a unique stripe pattern.
+elephant|🐘|ہاتھی|largest land animal|gray|Africa and Asia|An elephant can weigh up to 6 tonnes and uses its trunk like a hand.
+camel|🐫|اونٹ|desert mammal|light brown|deserts of Asia and Africa|A camel can go many days without water and stores fat in its hump.
+horse|🐴|گھوڑا|mammal|brown, black or white|farms and grasslands worldwide|Horses can run about 55 km/h.
+cow|🐄|گائے|farm mammal|black, white or brown|farms worldwide|Cows give milk and have four stomach compartments.
+goat|🐐|بکری|farm mammal|white, brown or black|hills and farms|Goats are good climbers and give milk and meat.
+sheep|🐑|بھیڑ|farm mammal|white|farms and hills|Sheep give wool and milk.
+dog|🐶|کتا|mammal (pet)|many colors|homes worldwide|Dogs have an excellent sense of smell and are loyal companions.
+cat|🐱|بلی|mammal (pet)|many colors|homes worldwide|Cats sleep about 12 to 16 hours a day.
+rabbit|🐰|خرگوش|small mammal|white, brown or gray|fields and burrows|Rabbits have long ears and strong back legs for jumping.
+monkey|🐵|بندر|primate|brown or gray|forests of Asia, Africa and the Americas|Monkeys are clever and live in groups.
+bear|🐻|ریچھ|large mammal|brown or black|forests and mountains|Bears sleep through much of the winter.
+wolf|🐺|بھیڑیا|wild canine|gray|forests and mountains|Wolves hunt in packs and howl to communicate.
+fox|🦊|لومڑی|wild canine|orange-red|forests and fields|Foxes are clever and mostly hunt at night.
+deer|🦌|ہرن|mammal|brown|forests and grasslands|Male deer grow antlers every year.
+giraffe|🦒|زرافہ|tallest land animal|yellow with brown spots|African savannas|A giraffe can be about 5 metres tall.
+zebra|🦓|زیبرا|mammal|black and white stripes|African grasslands|Every zebra has a unique stripe pattern.
+crocodile|🐊|مگرمچھ|reptile|green-gray|rivers and swamps|Crocodiles can stay underwater for over an hour.
+snake|🐍|سانپ|reptile with no legs|many colors|worldwide except cold regions|Snakes smell with their tongues.
+frog|🐸|مینڈک|amphibian|green|ponds and wet places|Frogs start life as tadpoles in water.
+fish|🐟|مچھلی|water animal|many colors|rivers, lakes and seas|Fish breathe underwater using gills.
+shark|🦈|شارک|large fish|gray|oceans|Sharks have existed for over 400 million years.
+whale|🐋|وہیل|largest sea mammal|blue-gray|oceans|The blue whale is the biggest animal known.
+dolphin|🐬|ڈولفن|sea mammal|gray|oceans and some rivers|Dolphins are very intelligent and talk with clicks and whistles.
+eagle|🦅|عقاب|bird of prey|brown and white|mountains and open country|Eagles can spot small prey from far away.
+parrot|🦜|طوطا|bird|green or colorful|tropical forests|Some parrots can copy human speech.
+peacock|🦚|مور|bird|blue and green|South Asia|Peacocks spread colorful feathers to attract mates.
+owl|🦉|الو|night bird|brown|forests|Owls hunt at night and can turn their heads very far.
+chicken|🐔|مرغی|farm bird|white, brown or red|farms|Hens lay eggs almost every day.
+duck|🦆|بطخ|water bird|brown or white|ponds and rivers|Ducks have waterproof feathers.
+butterfly|🦋|تتلی|insect|many colors|gardens and fields|Butterflies taste with their feet.
+bee|🐝|شہد کی مکھی|insect|yellow and black|gardens and hives|Bees make honey and pollinate flowers.
+ant|🐜|چیونٹی|insect|black or red|almost everywhere on land|Ants can carry many times their own weight.
+spider|🕷️|مکڑی|arachnid with 8 legs|brown or black|worldwide|Spiders make silk to build webs.
+scorpion|🦂|بچھو|arachnid with 8 legs|brown or black|deserts|Scorpions have a stinger on the tail.
+turtle|🐢|کچھوا|reptile|green or brown|oceans, rivers and land|Some turtles live over 100 years.
+penguin|🐧|پینگوئن|flightless bird|black and white|Antarctica and southern seas|Penguins swim very well but cannot fly.
+panda|🐼|پانڈا|bear|black and white|bamboo forests of China|Pandas eat bamboo for most of the day.
+kangaroo|🦘|کینگرو|marsupial|brown or gray|Australia|Kangaroos carry babies in a pouch and hop.
+apple|🍎|سیب|fruit|red, green or yellow|orchards|Apples float because they are about a quarter air.
+banana|🍌|کیلا|fruit|yellow|tropical regions|Bananas are rich in potassium.
+mango|🥭|آم|fruit|yellow, orange or green|South Asia|Mango is called the king of fruits in South Asia.
+orange|🍊|مالٹا|citrus fruit|orange|warm regions|Oranges are rich in vitamin C.
+grapes|🍇|انگور|fruit|green or purple|vineyards|Raisins are dried grapes.
+watermelon|🍉|تربوز|fruit|green outside and red inside|warm regions|Watermelon is about 92 percent water.
+strawberry|🍓|اسٹرابیری|fruit|red|gardens|Strawberries carry their seeds on the outside.
+pineapple|🍍|انناس|fruit|yellow|tropical regions|A pineapple takes about two years to grow.
+lemon|🍋|لیموں|citrus fruit|yellow|warm regions|Lemons are very sour and rich in vitamin C.
+tomato|🍅|ٹماٹر|fruit used as a vegetable|red|gardens and farms|Botanically a tomato is a fruit.
+potato|🥔|آلو|vegetable|brown skin|farms worldwide|Potatoes grow underground.
+onion|🧅|پیاز|vegetable|white, red or yellow|farms|Onions make your eyes water when cut.
+carrot|🥕|گاجر|vegetable|orange|farms|Carrots contain vitamin A which is good for the eyes.
+corn|🌽|مکئی|grain|yellow|farms|Corn grows in rows of kernels on a cob.
+car|🚗|گاڑی|vehicle|many colors|roads|Cars usually have four wheels and run on petrol, diesel or electricity.
+bus|🚌|بس|vehicle|many colors|roads|Buses carry many passengers.
+train|🚆|ریل گاڑی|vehicle|many colors|railways|Trains run on tracks.
+airplane|✈️|ہوائی جہاز|vehicle|white or silver|airports and the sky|Airplanes fly because their wings create lift.
+ship|🚢|بحری جہاز|vehicle|many colors|seas and oceans|Ships carry people and goods across water.
+bicycle|🚲|سائیکل|vehicle with two wheels|many colors|roads and paths|A bicycle is pushed by pedals.
+motorcycle|🏍️|موٹر سائیکل|vehicle with two wheels|many colors|roads|A motorcycle has an engine.
+rocket|🚀|راکٹ|vehicle|white or silver|launch sites and space|A rocket must reach about 28,000 km/h to orbit Earth.
+helicopter|🚁|ہیلی کاپٹر|vehicle|many colors|airports and the sky|Helicopters can hover in one place.
+phone|📱|فون|device|black, silver or other|everywhere|Phones connect people through calls and messages.
+computer|💻|کمپیوٹر|device|silver or black|homes and offices|Computers follow instructions called programs.
+book|📚|کتاب|object|many colors|libraries and homes|Books keep knowledge for many years.
+clock|🕒|گھڑی|device|many colors|homes and offices|A day has 24 hours.
+key|🔑|چابی|object|silver or golden|locks|Keys open locks.
+umbrella|☂️|چھتری|object|many colors|rainy places|Umbrellas protect from rain and sun.
+lamp|💡|بلب|object|white or yellow light|homes|A light bulb turns electricity into light.
+chair|🪑|کرسی|furniture|brown or black|homes and offices|Chairs are for sitting.
+table|🍽️|میز|furniture|brown|homes and offices|Tables hold things.
+bed|🛏️|بستر|furniture|many colors|bedrooms|People sleep about a third of their lives.
+camera|📷|کیمرہ|device|black|everywhere|A camera captures light to make pictures.
+guitar|🎸|گٹار|instrument|brown or black|music|A guitar usually has six strings.
+football|⚽|فٹ بال|ball|black and white|sports fields|A football team has eleven players.
+cricket|🏏|کرکٹ|sport|green field|Pakistan, India, England, Australia|A cricket team has eleven players.
+sun|☀️|سورج|star|yellow|center of our solar system|The Sun is about 150 million km from Earth.
+moon|🌙|چاند|natural satellite|silver-gray|orbits the Earth|The Moon takes about 27 days to orbit the Earth.
+star|⭐|ستارہ|ball of hot gas|white, yellow or blue|space|Stars shine because of nuclear fusion.
+earth|🌍|زمین|planet|blue and green|third planet from the Sun|About 71 percent of Earth is covered by water.
+mountain|⛰️|پہاڑ|landform|brown, gray and white|worldwide|Mountains form when Earth's plates push together.
+river|🏞️|دریا|flowing water|blue|valleys and plains|Rivers flow toward seas or lakes.
+ocean|🌊|سمندر|large body of salt water|blue|covers most of Earth|The Pacific is the largest ocean.
+rain|🌧️|بارش|weather|gray clouds|falls from clouds|Rain forms when water vapor cools into drops.
+snow|❄️|برف|weather|white|cold regions|Every snowflake has six sides.
+fire|🔥|آگ|burning|orange and red|wherever there is fuel and oxygen|Fire needs fuel, heat and oxygen.
+tree|🌳|درخت|plant|green leaves and brown trunk|forests and gardens|Trees give oxygen and shade.
+rose|🌹|گلاب|flower|red, pink or white|gardens|Roses have thorns on their stems.
+cloud|☁️|بادل|weather|white or gray|the sky|Clouds are made of tiny water droplets.
+rainbow|🌈|قوس قزح|weather|seven colors|appears when sun shines through rain|A rainbow has red, orange, yellow, green, blue, indigo and violet.
+volcano|🌋|آتش فشاں|landform|dark gray|near the edges of tectonic plates|A volcano can erupt hot lava and ash.
+mosque|🕌|مسجد|building|white or green|cities and villages|A mosque is a place of prayer for Muslims.
+school|🏫|اسکول|building|many colors|towns and cities|Students learn many subjects at school.
+hospital|🏥|ہسپتال|building|white|towns and cities|Doctors and nurses care for patients in hospitals.
+bridge|🌉|پل|structure|gray|over rivers and roads|A bridge connects two sides of a gap.
+castle|🏰|قلعہ|building|gray stone|many countries|Castles were built to protect rulers.
+bread|🍞|روٹی|food|golden-brown|everywhere|Bread is made from flour and water.
+rice|🍚|چاول|grain|white|Asia|Rice feeds more than half of the world.
+milk|🥛|دودھ|drink|white|from cows, goats and buffaloes|Milk contains calcium for strong bones.
+tea|🍵|چائے|drink|brown|South Asia and worldwide|Tea is one of the most drunk drinks after water.
+egg|🥚|انڈا|food|white or brown|from hens|An egg is a good source of protein.
+pizza|🍕|پیزا|food|red, yellow and brown|Italy and worldwide|Pizza began in Naples, Italy.
+cake|🎂|کیک|food|many colors|celebrations|People often eat cake on birthdays.
+""".trimIndent()
+
+    val all: List<Thing> by lazy {
+        DATA.lines().mapNotNull { ln ->
+            val p = ln.split("|")
+            if (p.size >= 7) Thing(p[0].trim(), p[1].trim(), p[2].trim(), p[3].trim(), p[4].trim(), p[5].trim(), p[6].trim()) else null
+        }
+    }
+
+    private val colorUr = mapOf(
+        "many colors" to "کئی رنگ", "red" to "سرخ", "yellow" to "پیلا", "green" to "سبز", "blue" to "نیلا", "white" to "سفید",
+        "black" to "کالا", "brown" to "بھورا", "orange" to "نارنجی", "gray" to "سرمئی", "pink" to "گلابی",
+        "silver" to "چاندی جیسا", "golden" to "سنہرا", " and " to " اور ", " or " to " یا "
+    )
+
+    private fun uColor(c: String): String {
+        var r = c
+        for ((k, v) in colorUr) r = r.replace(k, v)
+        return r
+    }
+
+    private fun has(low: String, vararg k: String): Boolean = k.any { low.contains(it) }
+
+    fun find(low: String): Thing? {
+        val tokens = low.split(Regex("[^a-z]+")).toSet()
+        var best: Thing? = null
+        var bl = 0
+        for (t in all) {
+            val en = tokens.contains(t.key) || tokens.contains(t.key + "s") ||
+                (t.key.endsWith("y") && tokens.contains(t.key.dropLast(1) + "ies"))
+            val ur = t.ur.isNotEmpty() && low.contains(t.ur)
+            if ((en || ur) && t.key.length > bl) {
+                best = t
+                bl = t.key.length
+            }
+        }
+        return best
+    }
+
+    private fun title(t: Thing): String = t.emoji + " " + t.key.replaceFirstChar { it.uppercase() } + " (" + t.ur + ")"
+
+    fun answer(t: Thing, low: String, ur: Boolean): String {
+        val colorQ = has(low, "color", "colour", "rang", "رنگ")
+        val whereQ = has(low, "where", "live", "found", "habitat", "kahan", "کہاں", "رہتا", "رہتی")
+        if (colorQ) return if (ur) t.emoji + " " + t.ur + " کا رنگ: " + uColor(t.color) else t.emoji + " The " + t.key + " is usually " + t.color + "."
+        if (whereQ) return if (ur) t.emoji + " " + t.ur + " یہاں پایا جاتا ہے: " + t.home else t.emoji + " " + t.key.replaceFirstChar { it.uppercase() } + ": " + t.home + "."
+        return if (ur)
+            title(t) + "\nقسم: " + t.kind + "\nرنگ: " + uColor(t.color) + "\nکہاں: " + t.home + "\nدلچسپ بات: " + t.fact
+        else
+            title(t) + "\nType: " + t.kind + "\nColor: " + t.color + "\nFound: " + t.home + "\nFact: " + t.fact
+    }
+
+    /** A picture card for the thing: big emoji, name and key facts. */
+    fun card(t: Thing): Bitmap {
+        val w = 1024
+        val h = 1024
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val palette = arrayOf(
+            intArrayOf(Color.parseColor("#0F766E"), Color.parseColor("#134E4A")),
+            intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#1E1B4B")),
+            intArrayOf(Color.parseColor("#F97316"), Color.parseColor("#9A3412")),
+            intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1E3A8A")),
+            intArrayOf(Color.parseColor("#DB2777"), Color.parseColor("#831843"))
+        )
+        val pal = palette[(t.key.hashCode() and 0x7fffffff) % palette.size]
+        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), pal, null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = null
+        p.color = Color.argb(40, 255, 255, 255)
+        c.drawCircle(w * 0.5f, 380f, 300f, p)
+        p.color = Color.WHITE
+        p.textAlign = Paint.Align.CENTER
+        p.textSize = 380f
+        c.drawText(t.emoji, w / 2f, 500f, p)
+        p.typeface = Typeface.DEFAULT_BOLD
+        p.textSize = 84f
+        c.drawText(t.key.replaceFirstChar { it.uppercase() }, w / 2f, 640f, p)
+        val tp = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+        tp.color = Color.argb(235, 255, 255, 255)
+        tp.textSize = 38f
+        val text = t.kind + "\n" + t.color + "\n" + t.home
+        val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, tp, w - 200)
+            .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).build()
+        c.save()
+        c.translate(100f, 700f)
+        layout.draw(c)
+        c.restore()
+        p.typeface = Typeface.DEFAULT
+        p.color = Color.argb(150, 255, 255, 255)
+        p.textSize = 28f
+        p.textAlign = Paint.Align.RIGHT
+        c.drawText("FSA AI", w - 40f, h - 40f, p)
         return bmp
     }
 }
@@ -3432,7 +3765,7 @@ object FsaAi {
         return if (lang == "ur") first.ur else first.en
     }
 
-    fun answer(q0: String, appLang: String, ctx: Context, kb: (String) -> String?): String {
+    fun tryAnswer(q0: String, appLang: String, ctx: Context, kb: (String) -> String?): String? {
         val low = q0.trim().lowercase()
         val ur = appLang == "ur" || low.any { it in '\u0600'..'\u06FF' }
 
@@ -3504,10 +3837,19 @@ object FsaAi {
         }
         if (fb != null) return if (ur) fb.ur else fb.en
 
+        return null
+    }
+
+    fun fallback(ur: Boolean): String {
         return if (ur)
             "میں ایک چھوٹا آف لائن اسسٹنٹ ہوں، شاید مجھے یہ معلوم نہ ہو۔ آپ مجھے سکھا سکتے ہیں: لکھیں \"learn: سوال = جواب\"۔ یا مجھ سے BT Chat، وقت، حساب، اکائیوں کی تبدیلی، دارالحکومت، ترجمہ، تصویر بنانے کے بارے میں پوچھیں۔ سب کچھ دیکھنے کے لیے \"help\" لکھیں۔"
         else
             "I am a small offline assistant, so I may not know that. You can teach me: write \"learn: question = answer\". Or ask me about BT Chat, the time, calculations, unit conversion, capitals, translation, or ask me to draw a picture. Type \"help\" to see everything."
+    }
+
+    fun answer(q0: String, appLang: String, ctx: Context, kb: (String) -> String?): String {
+        val ur = appLang == "ur" || q0.any { it in '\u0600'..'\u06FF' }
+        return tryAnswer(q0, appLang, ctx, kb) ?: fallback(ur)
     }
 }
 
