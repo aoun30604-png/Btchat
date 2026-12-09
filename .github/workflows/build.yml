@@ -23,13 +23,36 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - run: gradle assembleDebug
+      - name: Build safe APK
+        run: gradle assembleDebug -Pimagegen=false --console=plain
+      - name: Keep safe APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: BtChat-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish APK to Releases
+          path: app-debug.apk
+      - name: Publish safe APK to Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --target "${{ github.sha }}" --title "BT Chat build ${{ github.run_number }}" --notes "Debug build" --latest
+          gh release create "build-${{ github.run_number }}" app-debug.apk --target "${{ github.sha }}" --title "BT Chat build ${{ github.run_number }}" --notes "app-debug.apk = normal build. app-engine.apk (if present) = build with the realistic picture engine." --latest
+      - name: Add OpenCL libraries to manifest
+        continue-on-error: true
+        run: |
+          sed -i 's#</application>#    <uses-native-library android:name="libOpenCL.so" android:required="false" />\n    <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />\n    <uses-native-library android:name="libOpenCL-car.so" android:required="false" />\n    </application>#' app/src/main/AndroidManifest.xml
+      - name: Try build with picture engine
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          gradle assembleDebug -Pimagegen=true --console=plain > engine.log 2>&1
+          if [ $? -eq 0 ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk app-engine.apk
+            gh release upload "build-${{ github.run_number }}" app-engine.apk
+            echo "Engine build OK"
+          else
+            MSG=$(grep -E "^e: |What went wrong|Duplicate|requires|Could not|error:" -A3 engine.log | head -40 | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=Picture engine build failed::$MSG"
+          fi
+          exit 0
