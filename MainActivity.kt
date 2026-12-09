@@ -1299,10 +1299,6 @@ class MainActivity : Activity(), UiListener {
             return
         }
         when (req) {
-            31 -> {
-                val u = data?.data
-                if (u != null) startModelImport(u)
-            }
             10 -> {
                 val cd = data?.clipData
                 if (cd != null && cd.itemCount > 0) {
@@ -2317,14 +2313,6 @@ class MainActivity : Activity(), UiListener {
             libChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             libChip.setOnClickListener { showLibraries() }
             chips.addView(libChip, lp(W, W).apply { rightMargin = dp(8) })
-            val saveChip = label("\uD83D\uDCBE " + tr("Save last picture"), 13f, Color.WHITE)
-            saveChip.background = rounded(Color.parseColor("#0F766E"), 18)
-            saveChip.setPadding(dp(14), dp(7), dp(14), dp(7))
-            saveChip.setOnClickListener {
-                val lastPic = Hub.db.msgs(Hub.AI_ID).lastOrNull { it.isFile && it.progress >= 100 }
-                if (lastPic != null) saveToPhone(lastPic) else toast("No picture to save yet.")
-            }
-            chips.addView(saveChip, lp(W, W).apply { rightMargin = dp(8) })
             for (s in arrayOf("Help", "translate to urdu: Good morning", "Draw a sunset over the sea", "What time is it", "How do I add a friend", "Tell me a joke", "Capital of Pakistan", "15% of 200")) {
                 val chip = label(s, 13f, btnFg)
                 chip.background = rippleRounded(btnBg, 18)
@@ -2786,23 +2774,6 @@ class MainActivity : Activity(), UiListener {
         Xlate.retryQueue()
     }
 
-    private fun startModelImport(u: Uri) {
-        Imagen.onProgress = { runOnUiThread { renderLibs() } }
-        toast("Importing...")
-        Imagen.importZip(u) { ok, err ->
-            runOnUiThread {
-                toast(if (ok) "Image model installed" else (err ?: "Import failed."))
-                renderLibs()
-            }
-            val ur = Hub.lang() == "ur"
-            Hub.aiSay(
-                if (ok) (if (ur) "\u2705 فوٹو جیسی تصاویر کی لائبریری انسٹال ہو گئی۔ اب لکھیں: sher ki tasveer banao، یا: draw a mountain lake at sunset"
-                else "\u2705 The realistic picture library is installed. Now write: draw a lion in the forest, or in Roman Urdu: sher ki tasveer banao")
-                else (if (ur) "ماڈل انسٹال نہیں ہو سکا: " + (err ?: "") else "The model could not be installed: " + (err ?: ""))
-            )
-        }
-    }
-
     private fun closeLibs() {
         val v = libsView ?: return
         libsView = null
@@ -2817,46 +2788,6 @@ class MainActivity : Activity(), UiListener {
             val b = libsBody ?: return@downloaded
             b.removeAllViews()
             val ur = Hub.lang() == "ur"
-            val ic = LinearLayout(this)
-            ic.orientation = LinearLayout.VERTICAL
-            ic.setPadding(dp(16), dp(10), dp(16), dp(10))
-            ic.addView(label("\uD83D\uDDBC " + tr("Realistic pictures (offline)"), 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
-            val imgInstalled = Imagen.installed()
-            val imgState = if (Imagen.importing) tr("Importing...") + " " + Imagen.progress + "%"
-            else if (imgInstalled) "\u2713 " + tr("Installed") + " (" + Imagen.sizeMb() + " MB)"
-            else tr("Not installed")
-            ic.addView(label(imgState, 12f, if (imgInstalled) teal else gray))
-            ic.addView(label(tr("Needs a model file of about 2 GB. Works best on phones with 6 GB RAM or more."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
-            val irow = LinearLayout(this)
-            val bImp = btn("Import model (.zip)", btnBg, btnFg) {
-                val it2 = Intent(Intent.ACTION_OPEN_DOCUMENT)
-                it2.addCategory(Intent.CATEGORY_OPENABLE)
-                it2.type = "*/*"
-                startActivityForResult(it2, 31)
-            }
-            bImp.isEnabled = !Imagen.importing
-            bImp.textSize = 12f
-            irow.addView(bImp, lp(0, W, 1f))
-            val bHow = btn("How to get the model", btnBg, btnFg) {
-                dlg().setTitle(tr("How to get the model")).setMessage(if (Hub.lang() == "ur") tr("HOWTO_MODEL") else "1) On a computer install Python, then run: pip install torch typing_extensions numpy Pillow requests pytorch_lightning absl-py\n2) Download the Stable Diffusion v1-5 EMA-only checkpoint from Hugging Face.\n3) Get convert.py from Google's MediaPipe Image Generator guide (developers.google.com/edge/mediapipe) and run: python3 convert.py --ckpt_path <checkpoint> --output_path <folder>\n4) Put everything inside <folder> into one ZIP file, copy the ZIP to this phone (about 2 GB) and tap Import model.").setPositiveButton("OK", null).show()
-            }
-            bHow.textSize = 12f
-            irow.addView(bHow, lp(0, W, 1f))
-            ic.addView(irow, lp(M, W))
-            if (imgInstalled && !Imagen.importing) {
-                val bDel = btn("Remove", btnBg, btnFg) {
-                    Thread {
-                        Imagen.remove()
-                        runOnUiThread { renderLibs() }
-                    }.start()
-                }
-                bDel.textSize = 12f
-                ic.addView(bDel, lp(W, W))
-            }
-            b.addView(ic, lp(M, W))
-            val d0 = View(this)
-            d0.setBackgroundColor(line)
-            b.addView(d0, lp(M, 1))
             for (l in Xlate.langs) {
                 if (l.code == "en") continue
                 val installed = have.contains(l.code)
@@ -4566,18 +4497,6 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
-        "Realistic pictures (offline)" to "فوٹو جیسی تصاویر (آف لائن)",
-        "Not installed" to "انسٹال نہیں",
-        "Installed" to "انسٹال ہے",
-        "Importing..." to "امپورٹ ہو رہا ہے...",
-        "Needs a model file of about 2 GB. Works best on phones with 6 GB RAM or more." to "تقریباً 2 GB کی ماڈل فائل چاہیے۔ 6 GB یا زیادہ RAM والے فون پر بہترین چلتا ہے۔",
-        "Import model (.zip)" to "ماڈل امپورٹ (.zip)",
-        "How to get the model" to "ماڈل کیسے حاصل کریں",
-        "Save last picture" to "آخری تصویر محفوظ کریں",
-        "No picture to save yet." to "ابھی محفوظ کرنے کے لیے کوئی تصویر نہیں۔",
-        "Image model installed" to "تصویری ماڈل انسٹال ہو گیا",
-        "Import failed." to "امپورٹ ناکام ہوا۔",
-        "HOWTO_MODEL" to "1) کمپیوٹر پر Python انسٹال کریں اور چلائیں: pip install torch typing_extensions numpy Pillow requests pytorch_lightning absl-py\n2) Hugging Face سے Stable Diffusion v1-5 کا EMA-only checkpoint ڈاؤن لوڈ کریں۔\n3) گوگل کے MediaPipe Image Generator گائیڈ (developers.google.com/edge/mediapipe) سے convert.py لے کر چلائیں: python3 convert.py --ckpt_path <checkpoint> --output_path <folder>\n4) <folder> کے اندر کی ساری فائلیں ایک ZIP میں رکھیں، اسے فون میں کاپی کریں (تقریباً 2 GB) اور ماڈل امپورٹ دبائیں۔",
         "Libraries" to "لائبریریز",
         "FSA AI Libraries" to "FSA AI لائبریریز",
         "Install a language once (about 30 MB). After that FSA AI translates without internet. If the network is weak, FSA AI keeps the pack in a waiting list and installs it by itself when the network is back." to "زبان ایک بار انسٹال کریں (تقریباً 30 MB)۔ اس کے بعد FSA AI انٹرنیٹ کے بغیر ترجمہ کرتا ہے۔ نیٹ ورک کمزور ہو تو FSA AI پیک کو انتظار کی فہرست میں رکھتا ہے اور نیٹ آتے ہی خود انسٹال کر لیتا ہے۔",
