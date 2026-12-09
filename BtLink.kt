@@ -1726,6 +1726,8 @@ object Hub {
         aiPost(r)
     }
 
+    fun aiSay(t: String) = aiText(t)
+
     private fun aiImage(bmp: Bitmap) {
         val dir = receivedDir(app)
         dir.mkdirs()
@@ -1774,7 +1776,7 @@ object Hub {
                         Xlate.translate(xt.second, xt.first.code) { res, err ->
                             if (res != null) aiText((if (ur) xt.first.ur else xt.first.en) + ":\n" + res)
                             else aiText(if (ur) (when (err) {
-                                "Needs internet once to download this language pack (about 30 MB)." -> "اس زبان کا پیک (تقریباً 30 MB) ایک بار ڈاؤن لوڈ کرنے کے لیے انٹرنیٹ چاہیے۔ Me ← Offline translation میں جا کر ڈاؤن لوڈ کریں۔"
+                                "Network is unstable. I saved the language pack and will download and install it by myself when the network is back." -> "نیٹ ورک مستحکم نہیں۔ میں نے زبان کا پیک اپنی قطار میں رکھ لیا ہے اور نیٹ آتے ہی خود ڈاؤن لوڈ کر کے انسٹال کر لوں گا۔"
                                 "Could not detect the language of this text." -> "متن کی زبان پہچان نہیں سکا۔"
                                 "This language is not supported offline." -> "یہ زبان آف لائن سپورٹ نہیں۔"
                                 else -> "ترجمہ نہیں ہو سکا۔"
@@ -3506,7 +3508,9 @@ object Xlate {
                                 }
                         }
                         .addOnFailureListener {
-                            done(null, "Needs internet once to download this language pack (about 30 MB).")
+                            queue(src)
+                            queue(tgt)
+                            done(null, "Network is unstable. I saved the language pack and will download and install it by myself when the network is back.")
                             tr.close()
                         }
                 }
@@ -3517,6 +3521,88 @@ object Xlate {
     }
 
     private fun mgr() = com.google.mlkit.common.model.RemoteModelManager.getInstance()
+
+    val installing = java.util.concurrent.CopyOnWriteArraySet<String>()
+    @Volatile var onChange: (() -> Unit)? = null
+    @Volatile private var watching = false
+
+    fun byCode(code: String): L? = langs.firstOrNull { it.code == code }
+
+    fun queued(code: String): Boolean = Hub.flag("xq_" + code, false)
+
+    fun queue(code: String) {
+        if (code != "en") Hub.setFlag("xq_" + code, true)
+    }
+
+    private fun unqueue(code: String) = Hub.setFlag("xq_" + code, false)
+
+    fun online(): Boolean = try {
+        val cm = Hub.app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val n = cm.activeNetwork
+        val caps = if (n == null) null else cm.getNetworkCapabilities(n)
+        caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (e: Throwable) {
+        true
+    }
+
+    fun queuedMsg(code: String, ur: Boolean): String {
+        val l = byCode(code)
+        val name = if (l == null) code else if (ur) l.ur else l.en
+        return if (ur)
+            "نیٹ ورک مستحکم نہیں، اس لیے " + name + " کا پیک ڈاؤن لوڈ نہیں ہو سکا۔ میں نے اسے اپنی قطار میں رکھ لیا ہے اور نیٹ آتے ہی خود ڈاؤن لوڈ کر کے انسٹال کر لوں گا۔"
+        else
+            "The network is unstable, so I could not download the " + name + " pack. I saved it in my waiting list and I will download and install it by myself as soon as the network is back."
+    }
+
+    fun doneMsg(code: String, ur: Boolean): String {
+        val l = byCode(code)
+        val name = if (l == null) code else if (ur) l.ur else l.en
+        return if (ur) "\u2705 " + name + " کا پیک انسٹال ہو گیا۔ اب آپ اس زبان میں ترجمہ کر سکتے ہیں، انٹرنیٹ کے بغیر بھی۔"
+        else "\u2705 The " + name + " pack is installed. You can now translate with it, even without internet."
+    }
+
+    /** Download and install a pack inside the app. Without network it is queued and installed automatically later. */
+    fun install(code: String, done: (Boolean) -> Unit) {
+        if (installing.contains(code)) return
+        if (!online()) {
+            queue(code)
+            done(false)
+            onChange?.invoke()
+            return
+        }
+        installing.add(code)
+        download(code) { ok ->
+            installing.remove(code)
+            if (ok) unqueue(code) else queue(code)
+            done(ok)
+            onChange?.invoke()
+        }
+    }
+
+    fun retryQueue() {
+        if (!online()) return
+        for (l in langs) {
+            if (l.code != "en" && queued(l.code) && !installing.contains(l.code)) {
+                val ur = Hub.lang() == "ur"
+                install(l.code) { ok -> if (ok) Hub.aiSay(doneMsg(l.code, ur)) }
+            }
+        }
+    }
+
+    /** Retries waiting downloads by itself whenever a network comes back. */
+    fun watch() {
+        if (watching) return
+        watching = true
+        try {
+            val cm = Hub.app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ retryQueue() }, 2500)
+                }
+            })
+        } catch (e: Throwable) {
+        }
+    }
 
     fun downloaded(done: (Set<String>) -> Unit) {
         try {

@@ -957,6 +957,7 @@ class MainActivity : Activity(), UiListener {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         Hub.init(this)
+        Xlate.watch()
         if (Hub.bt == null) {
             toast("This phone has no Bluetooth")
             finish()
@@ -1022,6 +1023,7 @@ class MainActivity : Activity(), UiListener {
         resumed = true
         Hub.ui = this
         Hub.kick()
+        Xlate.retryQueue()
         if (camPaused) {
             camPaused = false
             if (Hub.callState == 3 && Hub.callVideo && camWanted) startCamera()
@@ -1064,6 +1066,10 @@ class MainActivity : Activity(), UiListener {
     override fun onBackPressed() {
         if (lockView != null) {
             if (padMode == 0) moveTaskToBack(true) else hideLock()
+            return
+        }
+        if (libsView != null) {
+            closeLibs()
             return
         }
         if (statusView != null) {
@@ -1981,18 +1987,6 @@ class MainActivity : Activity(), UiListener {
         mc.addView(btn("People in the network", btnBg, btnFg) { showMeshPeers() }, lp(M, W).apply { topMargin = dp(6) })
         col.addView(mc, lp(M, W).apply { topMargin = dp(14) })
 
-        val xc = LinearLayout(this)
-        xc.orientation = LinearLayout.VERTICAL
-        xc.background = rounded(surface, 16)
-        xc.elevation = dp(2).toFloat()
-        xc.setPadding(dp(16), dp(12), dp(16), dp(12))
-        xc.addView(label("Offline translation", 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
-        xc.addView(label("Download a language once (about 30 MB each). After that, translating works without internet: long-press any message and choose Translate, or ask FSA AI.", 12f, gray).apply {
-            setPadding(0, dp(4), 0, dp(4))
-        })
-        xc.addView(btn("Language packs", btnBg, btnFg) { showPacks() }, lp(M, W).apply { topMargin = dp(6) })
-        col.addView(xc, lp(M, W).apply { topMargin = dp(14) })
-
         val snd = LinearLayout(this)
         snd.orientation = LinearLayout.VERTICAL
         snd.background = rounded(surface, 16)
@@ -2314,7 +2308,12 @@ class MainActivity : Activity(), UiListener {
             hs.setBackgroundColor(surface)
             val chips = LinearLayout(this)
             chips.setPadding(dp(8), dp(6), dp(8), dp(2))
-            for (s in arrayOf("Help", "Draw a sunset over the sea", "What time is it", "How do I add a friend", "Tell me a joke", "Capital of Pakistan", "15% of 200")) {
+            val libChip = label("\uD83D\uDCDA " + tr("Libraries"), 13f, Color.WHITE)
+            libChip.background = rounded(Color.parseColor("#7C3AED"), 18)
+            libChip.setPadding(dp(14), dp(7), dp(14), dp(7))
+            libChip.setOnClickListener { showLibraries() }
+            chips.addView(libChip, lp(W, W).apply { rightMargin = dp(8) })
+            for (s in arrayOf("Help", "translate to urdu: Good morning", "Draw a sunset over the sea", "What time is it", "How do I add a friend", "Tell me a joke", "Capital of Pakistan", "15% of 200")) {
                 val chip = label(s, 13f, btnFg)
                 chip.background = rippleRounded(btnBg, 18)
                 chip.setPadding(dp(14), dp(7), dp(14), dp(7))
@@ -2724,6 +2723,105 @@ class MainActivity : Activity(), UiListener {
             startActivity(Intent.createChooser(i, tr("Share / Email")))
         } catch (e: Exception) {
             toast("Nothing to share with")
+        }
+    }
+
+    // ================= FSA AI libraries panel (slides in from the right) =================
+
+    private var libsView: View? = null
+    private var libsBody: LinearLayout? = null
+
+    private fun showLibraries() {
+        if (libsView != null) return
+        val root = FrameLayout(this)
+        root.isClickable = true
+        val scrim = View(this)
+        scrim.setBackgroundColor(Color.parseColor("#88000000"))
+        scrim.setOnClickListener { closeLibs() }
+        root.addView(scrim, FrameLayout.LayoutParams(M, M))
+        val sheet = LinearLayout(this)
+        sheet.orientation = LinearLayout.VERTICAL
+        sheet.setBackgroundColor(surface)
+        sheet.isClickable = true
+        val head = LinearLayout(this)
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB")))
+        head.setPadding(dp(16), dp(36), dp(12), dp(14))
+        head.addView(label("\uD83D\uDCDA " + tr("FSA AI Libraries"), 17f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) }, lp(0, W, 1f))
+        val x = IconBtn(this, 1)
+        x.setOnClickListener { closeLibs() }
+        head.addView(x, lp(dp(36), dp(36)))
+        sheet.addView(head, lp(M, W))
+        sheet.addView(label(tr("Install a language once (about 30 MB). After that FSA AI translates without internet. If the network is weak, FSA AI keeps the pack in a waiting list and installs it by itself when the network is back."), 12f, gray).apply {
+            setPadding(dp(16), dp(10), dp(16), dp(6))
+        }, lp(M, W))
+        val sc = android.widget.ScrollView(this)
+        val body = LinearLayout(this)
+        body.orientation = LinearLayout.VERTICAL
+        sc.addView(body, ViewGroup.LayoutParams(M, W))
+        sheet.addView(sc, lp(M, 0, 1f))
+        libsBody = body
+        val w = minOf(dp(320), (resources.displayMetrics.widthPixels * 0.88f).toInt())
+        root.addView(sheet, FrameLayout.LayoutParams(w, M, Gravity.END))
+        frame.addView(root, FrameLayout.LayoutParams(M, M))
+        libsView = root
+        sheet.translationX = w.toFloat()
+        sheet.animate().translationX(0f).setDuration(220).start()
+        scrim.alpha = 0f
+        scrim.animate().alpha(1f).setDuration(220).start()
+        Xlate.onChange = { runOnUiThread { renderLibs() } }
+        renderLibs()
+        Xlate.retryQueue()
+    }
+
+    private fun closeLibs() {
+        val v = libsView ?: return
+        libsView = null
+        libsBody = null
+        Xlate.onChange = null
+        v.animate().alpha(0f).setDuration(150).withEndAction { frame.removeView(v) }.start()
+    }
+
+    private fun renderLibs() {
+        if (libsBody == null) return
+        Xlate.downloaded { have ->
+            val b = libsBody ?: return@downloaded
+            b.removeAllViews()
+            val ur = Hub.lang() == "ur"
+            for (l in Xlate.langs) {
+                if (l.code == "en") continue
+                val installed = have.contains(l.code)
+                val busy = Xlate.installing.contains(l.code)
+                val waiting = Xlate.queued(l.code) && !installed && !busy
+                val row = LinearLayout(this)
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(dp(16), dp(8), dp(12), dp(8))
+                val col = LinearLayout(this)
+                col.orientation = LinearLayout.VERTICAL
+                col.addView(label(if (ur) l.ur else l.en, 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+                val st = if (installed) "\u2713 Installed" else if (busy) "Installing..." else if (waiting) "Waiting for network" else "About 30 MB"
+                col.addView(label(tr(st), 12f, if (installed) teal else gray))
+                row.addView(col, lp(0, W, 1f))
+                val bt = btn(if (installed) "Remove" else if (busy) "Installing..." else "Install", btnBg, btnFg) {
+                    if (installed) {
+                        Xlate.delete(l.code) { renderLibs() }
+                    } else {
+                        Xlate.install(l.code) { ok ->
+                            val u = Hub.lang() == "ur"
+                            Hub.aiSay(if (ok) Xlate.doneMsg(l.code, u) else Xlate.queuedMsg(l.code, u))
+                            renderLibs()
+                        }
+                        renderLibs()
+                    }
+                }
+                bt.isEnabled = !busy
+                bt.textSize = 13f
+                row.addView(bt, lp(W, W))
+                b.addView(row, lp(M, W))
+                val d = View(this)
+                d.setBackgroundColor(line)
+                b.addView(d, lp(M, 1).apply { leftMargin = dp(16) })
+            }
         }
     }
 
@@ -4399,6 +4497,15 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Libraries" to "لائبریریز",
+        "FSA AI Libraries" to "FSA AI لائبریریز",
+        "Install a language once (about 30 MB). After that FSA AI translates without internet. If the network is weak, FSA AI keeps the pack in a waiting list and installs it by itself when the network is back." to "زبان ایک بار انسٹال کریں (تقریباً 30 MB)۔ اس کے بعد FSA AI انٹرنیٹ کے بغیر ترجمہ کرتا ہے۔ نیٹ ورک کمزور ہو تو FSA AI پیک کو انتظار کی فہرست میں رکھتا ہے اور نیٹ آتے ہی خود انسٹال کر لیتا ہے۔",
+        "\u2713 Installed" to "\u2713 انسٹال ہے",
+        "Waiting for network" to "نیٹ ورک کا انتظار",
+        "About 30 MB" to "تقریباً 30 MB",
+        "Installing..." to "انسٹال ہو رہا ہے...",
+        "Remove" to "ہٹائیں",
+        "Install" to "انسٹال کریں",
         "Offline translation" to "آف لائن ترجمہ",
         "Download a language once (about 30 MB each). After that, translating works without internet: long-press any message and choose Translate, or ask FSA AI." to "کوئی زبان ایک بار ڈاؤن لوڈ کریں (ہر ایک تقریباً 30 MB)۔ اس کے بعد ترجمہ انٹرنیٹ کے بغیر چلتا ہے: کسی میسج کو دبائے رکھیں اور Translate چنیں، یا FSA AI سے کہیں۔",
         "Language packs" to "زبان کے پیکس",
@@ -4413,7 +4520,7 @@ object I18n {
         "Language pack ready" to "زبان کا پیک تیار ہے",
         "Language pack deleted" to "زبان کا پیک ہٹا دیا",
         "Download failed. Check your internet." to "ڈاؤن لوڈ نہیں ہوا۔ انٹرنیٹ چیک کریں۔",
-        "Needs internet once to download this language pack (about 30 MB)." to "اس زبان کا پیک (تقریباً 30 MB) ایک بار ڈاؤن لوڈ کرنے کے لیے انٹرنیٹ چاہیے۔",
+        "Network is unstable. I saved the language pack and will download and install it by myself when the network is back." to "نیٹ ورک مستحکم نہیں۔ میں نے زبان کا پیک اپنی قطار میں رکھ لیا ہے اور نیٹ آتے ہی خود ڈاؤن لوڈ کر کے انسٹال کر لوں گا۔",
         "Could not detect the language of this text." to "متن کی زبان پہچان نہیں سکا۔",
         "This language is not supported offline." to "یہ زبان آف لائن سپورٹ نہیں۔",
         "Translation failed." to "ترجمہ نہیں ہو سکا۔",
