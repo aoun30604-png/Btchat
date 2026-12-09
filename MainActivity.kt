@@ -2826,7 +2826,7 @@ class MainActivity : Activity(), UiListener {
             else if (imgInstalled) "\u2713 " + tr("Installed") + " (" + Imagen.sizeMb() + " MB)"
             else tr("Not installed")
             ic.addView(label(imgState, 12f, if (imgInstalled) teal else gray))
-            ic.addView(label(tr("Needs a model file of about 2 GB and a phone with 6 GB RAM or more."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
+            ic.addView(label(tr("Needs a model file of about 2 GB. Works best on phones with 6 GB RAM or more."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
             val irow = LinearLayout(this)
             val bImp = btn("Import model (.zip)", btnBg, btnFg) {
                 val it2 = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -4570,7 +4570,7 @@ object I18n {
         "Not installed" to "انسٹال نہیں",
         "Installed" to "انسٹال ہے",
         "Importing..." to "امپورٹ ہو رہا ہے...",
-        "Needs a model file of about 2 GB and a phone with 6 GB RAM or more." to "تقریباً 2 GB کی ماڈل فائل اور کم از کم 6 GB RAM والا فون چاہیے۔",
+        "Needs a model file of about 2 GB. Works best on phones with 6 GB RAM or more." to "تقریباً 2 GB کی ماڈل فائل چاہیے۔ 6 GB یا زیادہ RAM والے فون پر بہترین چلتا ہے۔",
         "Import model (.zip)" to "ماڈل امپورٹ (.zip)",
         "How to get the model" to "ماڈل کیسے حاصل کریں",
         "Save last picture" to "آخری تصویر محفوظ کریں",

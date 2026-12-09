@@ -1789,29 +1789,33 @@ object Hub {
 
                 if (Imagen.installed() && (Imagen.isTweak(low) || Imagen.isReq(low))) {
                     val tweak = Imagen.isTweak(low)
-                    val why = Imagen.blocked(ur)
-                    if (why != null) {
-                        aiText(why)
-                        return@Thread
-                    }
+                    val crashed = Hub.flag("img_run", false)
                     if (Imagen.busy) {
                         aiText(if (ur) "پچھلی تصویر ابھی بن رہی ہے، تھوڑا انتظار کریں۔" else "The previous picture is still being created. Please wait.")
                         return@Thread
                     }
                     Imagen.busy = true
-                    aiText(if (ur) "\u23F3 تصویر بن رہی ہے... فون کے حساب سے کچھ منٹ لگ سکتے ہیں۔" else "\u23F3 Creating your picture... this can take a few minutes on a phone.")
+                    val crashNote = if (!crashed) "" else if (ur) "\n\u26A0\uFE0F پچھلی بار ایپ تصویر بناتے ہوئے بند ہو گئی تھی، شاید فون کی میموری کم ہے۔ میں دوبارہ کوشش کر رہا ہوں۔" else "\n\u26A0\uFE0F Last time the app closed while creating a picture, maybe the phone is low on memory. I am trying again."
+                    aiText((if (ur) "\u23F3 تصویر بن رہی ہے... فون کے حساب سے کچھ منٹ لگ سکتے ہیں۔" else "\u23F3 Creating your picture... this can take a few minutes on a phone.") + Imagen.weakNote(ur) + crashNote)
                     Imagen.buildPrompt(text) { phrase ->
                         Thread {
                             try {
                                 val core = Imagen.combine(phrase, tweak, low)
+                                Hub.setFlag("img_run", true)
                                 val bmp = Imagen.generate(core)
+                                Hub.setFlag("img_run", false)
                                 if (bmp != null) {
                                     Imagen.lastPrompt = core
-                                    aiImage(bmp)
+                                    val stamped = Imagen.stamp(bmp)
+                                    bmp.recycle()
+                                    aiImage(stamped)
                                     aiText(if (ur) "\u2705 تصویر تیار! محفوظ کرنے کے لیے نیچے \uD83D\uDCBE بٹن دبائیں، یا تصویر کو دبائے رکھ کر \"فون میں محفوظ کریں\" چنیں۔\nتبدیلی کے لیے لکھیں: make it night، isme ek kashti add karo" else "\u2705 Done! To save it, tap the \uD83D\uDCBE button below, or press and hold the picture and choose \"Save to phone\".\nTo change it, write: make it night, add a boat")
                                 } else aiText(if (ur) "تصویر نہیں بن سکی۔" else "Could not create the picture.")
                             } catch (t: Throwable) {
-                                aiText(if (ur) "تصویر بناتے ہوئے خرابی آئی، شاید فون کی میموری کم ہے۔" else "Something went wrong while creating the picture. The phone may be low on memory.")
+                                Hub.setFlag("img_run", false)
+                                val noEngine = (t.message ?: "").contains("no image engine")
+                                aiText(if (noEngine) (if (ur) "اس ورژن میں تصویر بنانے کا انجن شامل نہیں ہو سکا۔ ایپ کا نیا ورژن بِلڈ کریں۔" else "This version of the app does not include the picture engine. Please build a newer version.")
+                                else if (ur) "تصویر بناتے ہوئے خرابی آئی: " + (t.message ?: "") else "Something went wrong while creating the picture: " + (t.message ?: ""))
                             } finally {
                                 Imagen.busy = false
                             }
@@ -3678,7 +3682,7 @@ object Imagen {
     @Volatile var importing = false
     @Volatile var progress = 0
     @Volatile var onProgress: (() -> Unit)? = null
-    @Volatile private var gen: com.google.mediapipe.tasks.vision.imagegenerator.ImageGenerator? = null
+    @Volatile private var gen: Any? = null
 
     private fun root(): java.io.File = java.io.File(Hub.app.filesDir, "imagegen")
 
@@ -3710,16 +3714,18 @@ object Imagen {
         return mi.totalMem / 1048576
     }
 
-    fun blocked(ur: Boolean): String? {
+    /** Never refuses: only a warning for phones with little memory. */
+    fun weakNote(ur: Boolean): String {
         val ram = ramMb()
-        if (ram >= 5000) return null
-        return if (ur) "اس فون میں صرف تقریباً " + (ram / 1024) + " GB RAM ہے۔ فوٹو جیسی تصاویر کے لیے کم از کم 6 GB چاہیے۔ ایپ کریش نہ ہو اس لیے میں ماڈل نہیں چلا رہا۔"
-        else "This phone has only about " + (ram / 1024) + " GB RAM. Realistic pictures need at least 6 GB. To avoid crashing the app I will not run the model here."
+        if (ram >= 5000) return ""
+        return if (ur) "\n\u26A0\uFE0F اس فون میں تقریباً " + (ram / 1024) + " GB RAM ہے، تصویر بہت سست بن سکتی ہے۔ میں پھر بھی کوشش کر رہا ہوں۔"
+        else "\n\u26A0\uFE0F This phone has about " + (ram / 1024) + " GB RAM, so the picture may be slow. I am trying anyway."
     }
 
     fun remove() {
         try {
-            gen?.close()
+            val g = gen
+            if (g != null) g.javaClass.getMethod("close").invoke(g)
         } catch (e: Throwable) {
         }
         gen = null
@@ -3904,18 +3910,51 @@ object Imagen {
         return lp + ", " + phrase
     }
 
+    private const val P = "com.google.mediapipe.tasks.vision.imagegenerator.ImageGenerator"
+
+    /** The engine is looked up at run time, so the app also installs and works on every phone without it. */
     fun generate(core: String): android.graphics.Bitmap? {
         val dir = modelDir() ?: return null
+        val cls: Class<*> = try {
+            Class.forName(P)
+        } catch (e: Throwable) {
+            throw IllegalStateException("This build has no image engine.")
+        }
         var g = gen
         if (g == null) {
-            val opts = com.google.mediapipe.tasks.vision.imagegenerator.ImageGenerator.ImageGeneratorOptions.builder()
-                .setImageGeneratorModelDirectory(dir.absolutePath).build()
-            g = com.google.mediapipe.tasks.vision.imagegenerator.ImageGenerator.createFromOptions(Hub.app, opts)
+            val optCls = Class.forName(P + "\$ImageGeneratorOptions")
+            val bCls = Class.forName(P + "\$ImageGeneratorOptions\$Builder")
+            val builder = optCls.getMethod("builder").invoke(null)
+            bCls.getMethod("setImageGeneratorModelDirectory", String::class.java).invoke(builder, dir.absolutePath)
+            val opts = bCls.getMethod("build").invoke(builder)
+            g = cls.getMethod("createFromOptions", android.content.Context::class.java, optCls).invoke(null, Hub.app, opts)
             gen = g
         }
         val prompt = core + ", photorealistic, highly detailed, natural lighting, sharp focus, 8k photo"
-        val res = g!!.generate(prompt, 20, (System.currentTimeMillis() % 100000).toInt())
-        return com.google.mediapipe.framework.image.BitmapExtractor.extract(res.generatedImage())
+        val seed = (System.currentTimeMillis() % 100000).toInt()
+        val res = cls.getMethod("generate", String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            .invoke(g, prompt, 20, seed)
+        val mpi = res!!.javaClass.getMethod("generatedImage").invoke(res)
+        val ext = Class.forName("com.google.mediapipe.framework.image.BitmapExtractor")
+        val mpCls = Class.forName("com.google.mediapipe.framework.image.MPImage")
+        return ext.getMethod("extract", mpCls).invoke(null, mpi) as android.graphics.Bitmap
+    }
+
+    /** Adds a dark band under the picture saying it was created by FSA AI. */
+    fun stamp(src: android.graphics.Bitmap): android.graphics.Bitmap {
+        val band = (src.height * 0.09f).toInt().coerceAtLeast(40)
+        val out = android.graphics.Bitmap.createBitmap(src.width, src.height + band, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(out)
+        c.drawBitmap(src, 0f, 0f, null)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        p.color = android.graphics.Color.parseColor("#0F172A")
+        c.drawRect(0f, src.height.toFloat(), src.width.toFloat(), (src.height + band).toFloat(), p)
+        p.color = android.graphics.Color.WHITE
+        p.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        p.textSize = band * 0.5f
+        p.textAlign = android.graphics.Paint.Align.CENTER
+        c.drawText("Created by FSA AI", src.width / 2f, src.height + band * 0.68f, p)
+        return out
     }
 }
 
