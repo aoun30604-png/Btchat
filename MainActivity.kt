@@ -2786,6 +2786,23 @@ class MainActivity : Activity(), UiListener {
         Xlate.retryQueue()
     }
 
+    private fun startImageInstall() {
+        val ur = Hub.lang() == "ur"
+        val msg = if (ur) tr("IMG_CONFIRM") else "This downloads about 2 GB from Hugging Face (Stable Diffusion 1.5, CreativeML OpenRAIL-M license) and needs about 4.5 GB of free space while installing. Use Wi-Fi if you can. If the network drops, it continues from the same place when the network is back."
+        dlg().setTitle(tr("Install picture library")).setMessage(msg)
+            .setPositiveButton(tr("Install")) { _, _ ->
+                Imagen.onProgress = { runOnUiThread { renderLibs() } }
+                Imagen.download { ok, err ->
+                    runOnUiThread { renderLibs() }
+                    val u = Hub.lang() == "ur"
+                    Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err))
+                }
+                renderLibs()
+            }
+            .setNegativeButton(tr("Cancel"), null)
+            .show()
+    }
+
     private fun startModelImport(u: Uri) {
         Imagen.onProgress = { runOnUiThread { renderLibs() } }
         toast("Importing...")
@@ -2822,11 +2839,16 @@ class MainActivity : Activity(), UiListener {
             ic.setPadding(dp(16), dp(10), dp(16), dp(10))
             ic.addView(label("\uD83D\uDDBC " + tr("Realistic pictures (offline)"), 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
             val imgInstalled = Imagen.installed()
-            val imgState = if (Imagen.importing) tr("Importing...") + " " + Imagen.progress + "%"
+            val imgState = if (Imagen.downloading) tr("Downloading...") + " " + Imagen.progress + "%"
+            else if (Imagen.importing) tr("Installing...") + " " + Imagen.progress + "%"
             else if (imgInstalled) "\u2713 " + tr("Installed") + " (" + Imagen.sizeMb() + " MB)"
+            else if (Imagen.queuedInstall()) tr("Waiting for network")
             else tr("Not installed")
             ic.addView(label(imgState, 12f, if (imgInstalled) teal else gray))
             ic.addView(label(tr("Needs a model file of about 2 GB. Works best on phones with 6 GB RAM or more."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
+            val bInst = btn("Install (about 2 GB)", btnBg, btnFg) { startImageInstall() }
+            bInst.isEnabled = !Imagen.importing && !Imagen.downloading && !imgInstalled
+            ic.addView(bInst, lp(M, W))
             val irow = LinearLayout(this)
             val bImp = btn("Import model (.zip)", btnBg, btnFg) {
                 val it2 = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -2834,7 +2856,7 @@ class MainActivity : Activity(), UiListener {
                 it2.type = "*/*"
                 startActivityForResult(it2, 31)
             }
-            bImp.isEnabled = !Imagen.importing
+            bImp.isEnabled = !Imagen.importing && !Imagen.downloading
             bImp.textSize = 12f
             irow.addView(bImp, lp(0, W, 1f))
             val bHow = btn("How to get the model", btnBg, btnFg) {
@@ -4566,6 +4588,9 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Install (about 2 GB)" to "انسٹال (تقریباً 2 GB)",
+        "Install picture library" to "تصویری لائبریری انسٹال کریں",
+        "IMG_CONFIRM" to "یہ Hugging Face سے تقریباً 2 GB ڈاؤن لوڈ کرے گا (Stable Diffusion 1.5، CreativeML OpenRAIL-M لائسنس) اور انسٹال کے دوران تقریباً 4.5 GB خالی جگہ چاہیے۔ ہو سکے تو Wi-Fi استعمال کریں۔ نیٹ ٹوٹ جائے تو واپس آنے پر وہیں سے جاری ہو جائے گا۔",
         "Realistic pictures (offline)" to "فوٹو جیسی تصاویر (آف لائن)",
         "Not installed" to "انسٹال نہیں",
         "Installed" to "انسٹال ہے",

@@ -1760,7 +1760,9 @@ object Hub {
             try {
                 ui?.onTyping(AI_ID)
                 val low = text.trim().lowercase()
-                val ur = lang() == "ur" || low.any { it in '\u0600'..'\u06FF' }
+                val rm = RomanUrdu.normalize(low)
+                val ur = lang() == "ur" || low.any { it in '\u0600'..'\u06FF' } || rm != null
+                val qn = rm ?: low
                 Thread.sleep(500L + (text.length * 15L).coerceAtMost(900L))
                 val learn = Regex("^(learn|teach|سیکھو|یاد رکھو)\\s*[:：]\\s*(.+?)\\s*(=>|=|\\|)\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(text.trim())
                 if (learn != null) {
@@ -1785,7 +1787,7 @@ object Hub {
                     }
                     return@Thread
                 }
-                val tokens = low.split(Regex("[^a-z]+")).toSet()
+                val tokens = qn.split(Regex("[^a-z]+")).toSet()
 
                 if (Imagen.installed() && (Imagen.isTweak(low) || Imagen.isReq(low))) {
                     val tweak = Imagen.isTweak(low)
@@ -1863,13 +1865,13 @@ object Hub {
                     aiText(FsaAi.drawHelp(ur))
                     return@Thread
                 }
-                var ans = FsaAi.tryAnswer(text, lang(), app) { kbBest(it) }
+                var ans = FsaAi.tryAnswer(if (rm != null) rm else text, if (rm != null) "ur" else lang(), app) { kbBest(it) }
                 if (ans == null) {
-                    var th = Things.find(low)
+                    var th = Things.find(qn)
                     if (th == null && (tokens.contains("it") || tokens.contains("this") || tokens.contains("that") || tokens.contains("its") || low.contains("اس") || low.contains("یہ"))) th = lastThing
                     if (th != null) {
                         lastThing = th
-                        ans = Things.answer(th, low, ur)
+                        ans = Things.answer(th, qn + " " + low, ur)
                     }
                 }
                 aiText(ans ?: FsaAi.fallback(ur))
@@ -3461,21 +3463,21 @@ object Xlate {
     class L(val code: String, val en: String, val ur: String, val alias: String)
 
     val langs = listOf(
-        L("en", "English", "انگریزی", "english,انگریزی,انگلش,انگلیش"),
+        L("en", "English", "انگریزی", "english,انگریزی,انگلش,انگلیش,angrezi,angreezi,inglish"),
         L("ur", "Urdu", "اردو", "urdu,اردو"),
-        L("ar", "Arabic", "عربی", "arabic,عربی"),
+        L("ar", "Arabic", "عربی", "arabic,عربی,arabi"),
         L("hi", "Hindi", "ہندی", "hindi,ہندی"),
         L("fa", "Persian", "فارسی", "persian,farsi,فارسی"),
-        L("tr", "Turkish", "ترکی", "turkish,ترکی"),
+        L("tr", "Turkish", "ترکی", "turkish,ترکی,turki"),
         L("fr", "French", "فرانسیسی", "french,فرانسیسی,فرانسیسی"),
         L("de", "German", "جرمن", "german,جرمن"),
         L("es", "Spanish", "ہسپانوی", "spanish,ہسپانوی,سپینش"),
-        L("zh", "Chinese", "چینی", "chinese,چینی"),
-        L("ru", "Russian", "روسی", "russian,روسی"),
+        L("zh", "Chinese", "چینی", "chinese,چینی,cheeni,chini"),
+        L("ru", "Russian", "روسی", "russian,روسی,rusi,roosi"),
         L("bn", "Bengali", "بنگالی", "bengali,bangla,بنگالی"),
-        L("ja", "Japanese", "جاپانی", "japanese,جاپانی"),
+        L("ja", "Japanese", "جاپانی", "japanese,جاپانی,japani"),
         L("ko", "Korean", "کورین", "korean,کورین,کوریائی"),
-        L("it", "Italian", "اطالوی", "italian,اطالوی"),
+        L("it", "Italian", "اطالوی", "italian,اطالوی,italvi"),
         L("pt", "Portuguese", "پرتگالی", "portuguese,پرتگالی")
     )
 
@@ -3504,7 +3506,7 @@ object Xlate {
         } else {
             body = text
             for (a in lg.alias.split(",")) body = body.replace(a, " ", ignoreCase = true)
-            body = body.replace(Regex("(?i)\\b(translate|to|into|in)\\b"), " ")
+            body = body.replace(Regex("(?i)\\b(translate|to|into|in|tarjuma|tarjumah|ka|ki|mein|me|karo|kijiye|karein|kardo|kar|do|dein)\\b"), " ")
             for (w in listOf("ترجمہ", "کا", "میں", "کریں", "کرو", "کر دو", "کر دیں")) body = body.replace(w, " ")
             body = body.replace(Regex("\\s+"), " ").trim()
         }
@@ -3618,6 +3620,10 @@ object Xlate {
 
     fun retryQueue() {
         if (!online()) return
+        if (Imagen.queuedInstall() && !Imagen.downloading && !Imagen.importing && !Imagen.installed()) {
+            val u = Hub.lang() == "ur"
+            Imagen.download { ok, err -> Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err)) }
+        }
         for (l in langs) {
             if (l.code != "en" && queued(l.code) && !installing.contains(l.code)) {
                 val ur = Hub.lang() == "ur"
@@ -3680,6 +3686,8 @@ object Imagen {
     @Volatile var lastPrompt: String? = null
     @Volatile var busy = false
     @Volatile var importing = false
+    @Volatile var downloading = false
+    const val MODEL_URL = "https://huggingface.co/cuesetac/sd15-mediapipe/resolve/main/sd15-mediapipe.zip"
     @Volatile var progress = 0
     @Volatile var onProgress: (() -> Unit)? = null
     @Volatile private var gen: Any? = null
@@ -3722,6 +3730,96 @@ object Imagen {
         else "\n\u26A0\uFE0F This phone has about " + (ram / 1024) + " GB RAM, so the picture may be slow. I am trying anyway."
     }
 
+
+    fun queuedInstall(): Boolean = Hub.flag("xq_img", false)
+
+    fun doneMsg(ur: Boolean): String =
+        if (ur) "\u2705 فوٹو جیسی تصاویر کی لائبریری انسٹال ہو گئی۔ اب لکھیں: sher ki tasveer banao، یا: draw a mountain lake at sunset"
+        else "\u2705 The realistic picture library is installed. Now write: draw a lion in the forest, or in Roman Urdu: sher ki tasveer banao"
+
+    fun waitMsg(ur: Boolean): String =
+        if (ur) "نیٹ ورک مستحکم نہیں، ڈاؤن لوڈ رک گیا۔ جو حصہ آ چکا ہے وہ محفوظ ہے، نیٹ آتے ہی میں وہیں سے خود جاری کر دوں گا۔"
+        else "The network is unstable and the download stopped. What is already downloaded is saved, and I will continue from there by myself when the network is back."
+
+    fun failMsg(ur: Boolean, err: String?): String =
+        if (ur) "تصویری لائبریری انسٹال نہیں ہو سکی: " + (err ?: "") else "The picture library could not be installed: " + (err ?: "")
+
+    /** Downloads the converted model from inside the app (resumes after a lost connection), then installs it. */
+    fun download(done: (Boolean, String?) -> Unit) {
+        if (importing || downloading) return
+        val f = java.io.File(Hub.app.filesDir, "imagegen_dl.zip")
+        if (!f.exists() && Hub.app.filesDir.usableSpace < 4300L * 1024 * 1024) {
+            done(false, "Not enough free storage. About 4.5 GB is needed while installing.")
+            return
+        }
+        downloading = true
+        progress = 0
+        Thread {
+            var ok = false
+            var err: String? = null
+            var retryLater = false
+            try {
+                val have = if (f.exists()) f.length() else 0L
+                val conn = java.net.URL(MODEL_URL).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 20000
+                conn.readTimeout = 30000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("Accept-Encoding", "identity")
+                conn.setRequestProperty("User-Agent", "BtChat/1.0")
+                if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-")
+                conn.connect()
+                val code = conn.responseCode
+                if (code == 416) {
+                    ok = true
+                } else if (code == 200 || code == 206) {
+                    val append = code == 206
+                    val len = conn.contentLengthLong
+                    val total = if (len <= 0) -1L else if (append) have + len else len
+                    var got = if (append) have else 0L
+                    val input = conn.inputStream
+                    java.io.FileOutputStream(f, append).use { fo ->
+                        val buf = ByteArray(1 shl 16)
+                        var lastP = -1
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            fo.write(buf, 0, n)
+                            got += n
+                            if (total > 0) {
+                                val p = (got * 100 / total).toInt()
+                                if (p != lastP) {
+                                    lastP = p
+                                    progress = p
+                                    onProgress?.invoke()
+                                }
+                            }
+                        }
+                    }
+                    input.close()
+                    if (total > 0 && got < total) throw java.io.IOException("Connection lost")
+                    ok = true
+                } else {
+                    err = "Server answered " + code
+                }
+            } catch (t: Throwable) {
+                err = t.message ?: "Download failed"
+                retryLater = true
+            }
+            downloading = false
+            if (!ok) {
+                if (retryLater) Hub.setFlag("xq_img", true)
+                done(false, err)
+                onProgress?.invoke()
+            } else {
+                Hub.setFlag("xq_img", false)
+                importZip(android.net.Uri.fromFile(f)) { ok2, err2 ->
+                    if (ok2) f.delete()
+                    done(ok2, err2)
+                }
+            }
+        }.start()
+    }
+
     fun remove() {
         try {
             val g = gen
@@ -3747,6 +3845,7 @@ object Imagen {
                     val i = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
                     if (i >= 0 && c.moveToFirst()) total = c.getLong(i)
                 }
+                if (total == 0L && uri.scheme == "file") total = java.io.File(uri.path ?: "").length()
                 remove()
                 val r = root()
                 r.mkdirs()
@@ -3821,7 +3920,7 @@ object Imagen {
         "تصویر", "بناؤ", "بنا", "دو", "دیں", "بنائیں", "کی", "کا", "کے", "ایک", "مجھے", "میری", "لیے", "فوٹو", "کریں", "کرو"
     )
 
-    private val rom: Map<String, String> = mapOf(
+    val rom: Map<String, String> = mapOf(
         "sher" to "lion", "babbar" to "tiger", "haathi" to "elephant", "hathi" to "elephant", "unth" to "camel",
         "ghora" to "horse", "gaye" to "cow", "gai" to "cow", "bakri" to "goat", "bheir" to "sheep", "kutta" to "dog",
         "billi" to "cat", "khargosh" to "rabbit", "bandar" to "monkey", "reech" to "bear", "bheriya" to "wolf",
@@ -3955,6 +4054,68 @@ object Imagen {
         p.textAlign = android.graphics.Paint.Align.CENTER
         c.drawText("Created by FSA AI", src.width / 2f, src.height + band * 0.68f, p)
         return out
+    }
+}
+
+// ======================= Roman Urdu understanding (Urdu written with English letters) =======================
+
+object RomanUrdu {
+    private val markers = setOf(
+        "aap", "ap", "tum", "tumhara", "tumhari", "mujhe", "mera", "meri", "mere", "hai", "hain", "kya", "kaise", "kaisa",
+        "kaisi", "kaisay", "kahan", "kab", "kyun", "kyon", "kaun", "kon", "kitna", "kitne", "kitni", "batao", "bataiye",
+        "bataen", "dein", "ka", "ki", "ko", "mein", "nahi", "nahin", "haan", "theek", "thik", "shukriya", "salam", "assalam",
+        "khuda", "hafiz", "madad", "naam", "karo", "kijiye", "sakte", "sakta", "chahiye", "abhi", "aaj", "kal", "bhi", "aur",
+        "yeh", "woh", "iska", "uska", "hoon", "hun", "ho", "kidhar", "konsa", "konsi", "samjhao", "sunao", "likho", "dikhao",
+        "rehta", "rehti", "rehte", "hota", "hoti", "hote", "tasveer", "tasvir", "tasweer", "banao", "bana", "tarjuma"
+    )
+
+    private val rw = mapOf(
+        "waqt" to "time", "baje" to "time", "tareekh" to "date", "tarikh" to "date", "sikka" to "coin", "paansa" to "dice",
+        "pansa" to "dice", "latifa" to "joke", "lateefa" to "joke", "chutkula" to "joke", "iqtibas" to "quote", "qaul" to "quote",
+        "madad" to "help", "shukriya" to "thanks", "mehrbani" to "thanks", "naam" to "name", "batao" to "tell", "bataiye" to "tell",
+        "bataen" to "tell", "rang" to "color", "kahan" to "where", "kidhar" to "where", "rehta" to "live", "rehti" to "live",
+        "rehte" to "live", "kaun" to "who", "kon" to "who", "kya" to "what", "kab" to "when", "kyun" to "why", "kyon" to "why",
+        "kitna" to "how much", "kitne" to "how many", "kitni" to "how many", "kaise" to "how", "kaisa" to "how", "kaisay" to "how",
+        "plus" to "+", "jama" to "+", "minus" to "-", "ghata" to "-", "tafreeq" to "-", "guna" to "*", "zarb" to "*", "taqseem" to "/",
+        "tarjuma" to "translate", "samjhao" to "explain", "sunao" to "tell", "likho" to "write", "dikhao" to "show"
+    )
+
+    private val drop = setOf(
+        "ka", "ki", "ke", "ko", "mein", "hai", "hain", "ho", "hun", "hoon", "aap", "ap", "tum", "mujhe", "mera", "meri", "mere",
+        "karo", "kijiye", "dein", "do", "aur", "bhi", "yeh", "woh", "abhi", "hota", "hoti", "hote", "sakte", "sakta", "chahiye",
+        "tumhara", "tumhari", "nahi", "nahin", "haan", "theek", "thik", "hafiz", "alaikum"
+    )
+
+    private val phrases = listOf(
+        Pair(Regex("\\b(kaise|kaisay|kaisa|kaisi) (ho|hain|hai|hein)\\b"), "how are you"),
+        Pair(Regex("\\bkya haal( hai| hain)?\\b"), "how are you"),
+        Pair(Regex("\\bhaal chaal\\b"), "how are you"),
+        Pair(Regex("\\b(assalam ?o? ?alaikum|assalamualaikum|salam|salaam)\\b"), "hello"),
+        Pair(Regex("\\b(khuda|allah) hafiz\\b"), "bye"),
+        Pair(Regex("\\bkitne baje\\b|\\bkya waqt\\b|\\bwaqt kya\\b"), "what time"),
+        Pair(Regex("\\baaj (ki )?(tareekh|tarikh|date)\\b|\\b(tareekh|tarikh) kya\\b"), "date today"),
+        Pair(Regex("\\b([a-z]+) (ka|ki) (capital|rajdhani|darulhukumat|dar ul hukumat)\\b"), "capital of $1")
+    )
+
+    fun isRoman(low: String): Boolean {
+        if (low.any { it in '\u0600'..'\u06FF' }) return false
+        val toks = Regex("[a-z]+").findAll(low).map { it.value }.toList()
+        if (toks.isEmpty()) return false
+        val hits = toks.count { markers.contains(it) }
+        return hits >= 1 && hits * 3 >= toks.size
+    }
+
+    /** Returns the message in simple English words, or null when it is not Roman Urdu. */
+    fun normalize(low: String): String? {
+        if (!isRoman(low)) return null
+        var t = low
+        for (p in phrases) t = p.first.replace(t, p.second)
+        val out = ArrayList<String>()
+        for (w in Regex("[a-z]+|[0-9]+|[+*/=-]").findAll(t).map { it.value }) {
+            if (drop.contains(w)) continue
+            out.add(rw[w] ?: Imagen.rom[w] ?: w)
+        }
+        return out.joinToString(" ").trim().ifBlank { low }
     }
 }
 
