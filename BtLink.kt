@@ -1814,7 +1814,7 @@ object Hub {
                             } catch (t: Throwable) {
                                 Hub.setFlag("img_run", false)
                                 val noEngine = (t.message ?: "").contains("no image engine")
-                                aiText(if (noEngine) (if (ur) "اس ورژن میں تصویر بنانے کا انجن شامل نہیں ہو سکا۔ ایپ کا نیا ورژن بِلڈ کریں۔" else "This version of the app does not include the picture engine. Please build a newer version.")
+                                aiText(if (noEngine) (if (ur) "اس ورژن میں تصویر بنانے کا انجن شامل نہیں۔ Releases کے صفحے سے app-engine.apk انسٹال کریں۔" else "This version of the app does not include the picture engine. Install app-engine.apk from the Releases page.")
                                 else if (ur) "تصویر بناتے ہوئے خرابی آئی: " + (t.message ?: "") else "Something went wrong while creating the picture: " + (t.message ?: ""))
                             } finally {
                                 Imagen.busy = false

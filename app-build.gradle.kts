@@ -68,8 +68,8 @@ android {
         applicationId = "com.aoun.btchat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 23
-        versionName = "5.0"
+        versionCode = 24
+        versionName = "5.1"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {
@@ -82,7 +82,7 @@ android {
 dependencies {
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("com.google.mlkit:language-id:17.0.6")
-    if (project.findProperty("imagegen") != "false") {
+    if (project.findProperty("imagegen") == "true") {
         implementation("com.google.mediapipe:tasks-vision-image-generator:0.10.21")
     }
 }
