@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.OrtUtil
 import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
 import org.json.JSONObject
@@ -18,8 +19,19 @@ import java.util.Random
 object OnnxSd {
     private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
 
-    private fun firstOnnx(dir: File): File? =
-        dir.listFiles { f -> f.isFile && f.name.endsWith(".onnx") }?.sortedBy { it.name }?.firstOrNull()
+    private fun findModel(root: File, word: String): File? =
+        root.walkTopDown().filter { it.isFile && it.name.endsWith(".onnx") && it.path.removePrefix(root.path).contains(word) }
+            .sortedBy { it.name }.firstOrNull()
+
+    private fun floatTensor(ti: TensorInfo, data: FloatArray, shape: LongArray): OnnxTensor {
+        if (ti.type == OnnxJavaType.FLOAT16) {
+            val bb = java.nio.ByteBuffer.allocateDirect(data.size * 2).order(java.nio.ByteOrder.nativeOrder())
+            for (v in data) bb.putShort(OrtUtil.floatToFp16(v))
+            bb.rewind()
+            return OnnxTensor.createTensor(env, bb, shape, OnnxJavaType.FLOAT16)
+        }
+        return OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape)
+    }
 
     private fun open(f: File): OrtSession {
         val o = OrtSession.SessionOptions()
@@ -60,13 +72,15 @@ object OnnxSd {
 
     fun generate(dir: String, prompt: String, steps: Int, seed: Int): Bitmap {
         val root = File(dir)
-        val tok = ClipTokenizer(File(root, "tokenizer/vocab.json"), File(root, "tokenizer/merges.txt"))
+        val vocabFile = root.walkTopDown().firstOrNull { it.isFile && it.name == "vocab.json" } ?: throw IllegalStateException("tokenizer vocab missing")
+        val mergesFile = root.walkTopDown().firstOrNull { it.isFile && it.name == "merges.txt" } ?: throw IllegalStateException("tokenizer merges missing")
+        val tok = ClipTokenizer(vocabFile, mergesFile)
         val ids = tok.encode(prompt)
-        val uids = tok.encode("")
+        val uids = tok.encode("blurry, low quality, distorted, ugly")
 
-        val teFile = firstOnnx(File(root, "text_encoder")) ?: throw IllegalStateException("text_encoder model missing")
-        val unetFile = firstOnnx(File(root, "unet")) ?: throw IllegalStateException("unet model missing")
-        val vaeFile = firstOnnx(File(root, "vae_decoder")) ?: throw IllegalStateException("vae_decoder model missing")
+        val teFile = findModel(root, "text_encoder") ?: throw IllegalStateException("text_encoder model missing")
+        val unetFile = findModel(root, "unet") ?: throw IllegalStateException("unet model missing")
+        val vaeFile = findModel(root, "decoder") ?: throw IllegalStateException("decoder model missing")
 
         val te = open(teFile)
         val cond = encodeText(te, ids)
@@ -79,6 +93,8 @@ object OnnxSd {
         var hiddenName = ""
         var timeName = ""
         var timeInfo: TensorInfo? = null
+        var sampleInfo: TensorInfo? = null
+        var hiddenInfo: TensorInfo? = null
         var lh = 64
         var lw = 64
         for (n in unet.inputNames) {
@@ -86,10 +102,14 @@ object OnnxSd {
             when (ti.shape.size) {
                 4 -> {
                     sampleName = n
+                    sampleInfo = ti
                     if (ti.shape[2] > 0) lh = ti.shape[2].toInt()
                     if (ti.shape[3] > 0) lw = ti.shape[3].toInt()
                 }
-                3 -> hiddenName = n
+                3 -> {
+                    hiddenName = n
+                    hiddenInfo = ti
+                }
                 else -> if (timeName.isEmpty()) {
                     timeName = n
                     timeInfo = ti
@@ -97,14 +117,16 @@ object OnnxSd {
             }
         }
         val tInfo = timeInfo
-        if (sampleName.isEmpty() || hiddenName.isEmpty() || tInfo == null) throw IllegalStateException("Unexpected unet inputs")
+        val sInfo = sampleInfo
+        val hInfo = hiddenInfo
+        if (sampleName.isEmpty() || hiddenName.isEmpty() || tInfo == null || sInfo == null || hInfo == null) throw IllegalStateException("Unexpected unet inputs")
         val tShape = if (tInfo.shape.isEmpty()) LongArray(0) else longArrayOf(1)
         val sampleShape = longArrayOf(1, 4, lh.toLong(), lw.toLong())
-        val hiddenShape = longArrayOf(1, 77, 768)
+        val hiddenShape = longArrayOf(1, 77, (cond.size / 77).toLong())
 
         fun unetRun(sample: FloatArray, hidden: FloatArray, t: Double): FloatArray {
-            val s = OnnxTensor.createTensor(env, FloatBuffer.wrap(sample), sampleShape)
-            val h = OnnxTensor.createTensor(env, FloatBuffer.wrap(hidden), hiddenShape)
+            val s = floatTensor(sInfo, sample, sampleShape)
+            val h = floatTensor(hInfo, hidden, hiddenShape)
             val tt = when (tInfo.type) {
                 OnnxJavaType.INT64 -> OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(t.toLong())), tShape)
                 OnnxJavaType.INT32 -> OnnxTensor.createTensor(env, IntBuffer.wrap(intArrayOf(t.toInt())), tShape)
@@ -160,8 +182,10 @@ object OnnxSd {
 
         val vae = open(vaeFile)
         val vn = vae.inputNames.first()
-        val lat = FloatArray(x.size) { x[it] / 0.18215f }
-        val lt = OnnxTensor.createTensor(env, FloatBuffer.wrap(lat), sampleShape)
+        val vInfo = vae.inputInfo[vn]!!.info as TensorInfo
+        val scale = if (vaeFile.name.contains("taesd")) 1.0f else 0.18215f
+        val lat = FloatArray(x.size) { x[it] / scale }
+        val lt = floatTensor(vInfo, lat, sampleShape)
         val vres = vae.run(mapOf(vn to lt))
         val img = firstFloatOut(vres, 4)
         vres.close()
@@ -172,12 +196,15 @@ object OnnxSd {
         val h = lh * 8
         val px = IntArray(w * h)
         val plane = w * h
+        var mn = Float.MAX_VALUE
+        for (v in img) if (v < mn) mn = v
+        val signed = mn < -0.05f
         for (yy in 0 until h) {
             for (xx in 0 until w) {
                 val i = yy * w + xx
-                val r = ((img[i] / 2f + 0.5f) * 255f).toInt().coerceIn(0, 255)
-                val g = ((img[plane + i] / 2f + 0.5f) * 255f).toInt().coerceIn(0, 255)
-                val b = ((img[2 * plane + i] / 2f + 0.5f) * 255f).toInt().coerceIn(0, 255)
+                val r = ((if (signed) img[i] / 2f + 0.5f else img[i]) * 255f).toInt().coerceIn(0, 255)
+                val g = ((if (signed) img[plane + i] / 2f + 0.5f else img[plane + i]) * 255f).toInt().coerceIn(0, 255)
+                val b = ((if (signed) img[2 * plane + i] / 2f + 0.5f else img[2 * plane + i]) * 255f).toInt().coerceIn(0, 255)
                 px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
         }

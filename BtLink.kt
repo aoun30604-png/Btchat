@@ -3359,6 +3359,121 @@ tea|🍵|چائے|drink|brown|South Asia and worldwide|Tea is one of the most dr
 egg|🥚|انڈا|food|white or brown|from hens|An egg is a good source of protein.
 pizza|🍕|پیزا|food|red, yellow and brown|Italy and worldwide|Pizza began in Naples, Italy.
 cake|🎂|کیک|food|many colors|celebrations|People often eat cake on birthdays.
+pakistan|🇵🇰|پاکستان|country in South Asia|green and white|South Asia, on the Arabian Sea|Pakistan became independent on 14 August 1947 and its capital is Islamabad.
+karachi|🌆|کراچی|largest city of Pakistan|many colors|Sindh, on the Arabian Sea coast|Karachi is Pakistan's biggest city and main seaport.
+lahore|🌆|لاہور|historic city|many colors|Punjab, Pakistan|Lahore is the capital of Punjab and home to the Badshahi Mosque and Lahore Fort.
+islamabad|🌆|اسلام آباد|capital of Pakistan|green|north of Pakistan near the Margalla Hills|Islamabad is a planned city built in the 1960s.
+k2|🏔️|کے ٹو|mountain|white and gray|Karakoram range, Pakistan|K2 is the second highest mountain in the world at about 8,611 metres.
+indus|🏞️|دریائے سندھ|river|blue|from Tibet through Pakistan to the Arabian Sea|The Indus is Pakistan's longest river at about 3,180 km.
+badshahi|🕌|بادشاہی مسجد|historic mosque|red sandstone|Lahore, Pakistan|The Badshahi Mosque was built in 1673 by Emperor Aurangzeb.
+leopard|🐆|تیندوا|big cat|golden with dark spots|forests of Africa and Asia|Leopards are strong climbers and often carry prey up into trees.
+cheetah|🐆|چیتا|big cat|golden with black spots|African savannas|The cheetah is the fastest land animal, reaching about 100 km/h in short sprints.
+rhino|🦏|گینڈا|large mammal|gray|Africa and Asia|Rhino horns are made of keratin, the same material as hair and nails.
+hippo|🦛|دریائی گھوڑا|large mammal|gray-brown|rivers and lakes of Africa|A hippo can stay underwater for several minutes.
+donkey|🫏|گدھا|farm mammal|gray or brown|farms and villages|Donkeys are strong, patient animals used to carry loads.
+buffalo|🐃|بھینس|farm mammal|black or dark gray|South Asia and Asia|In South Asia buffalo milk is used to make butter and ghee.
+squirrel|🐿️|گلہری|small rodent|gray or brown|trees and parks|Squirrels bury nuts and forget some, which then grow into trees.
+mouse|🐭|چوہا|small rodent|gray or brown|homes and fields|A mouse can squeeze through a gap the size of a pencil.
+hedgehog|🦔|خارپشت|small mammal|brown with spines|gardens and woods|A hedgehog rolls into a ball when scared.
+bat|🦇|چمگادڑ|flying mammal|dark brown|caves and trees|Bats are the only mammals that can truly fly.
+gorilla|🦍|گوریلا|largest primate|black|forests of Africa|Gorillas live in family groups led by a strong male.
+seal|🦭|سیل|sea mammal|gray or brown|cold seas and coasts|Seals are good swimmers and rest on ice or beaches.
+octopus|🐙|آکٹوپس|sea animal|many colors|seas and oceans|An octopus has three hearts and eight arms.
+crab|🦀|کیکڑا|sea animal with a shell|red or brown|beaches and seas|Crabs walk sideways and have a hard shell.
+jellyfish|🪼|جیلی فش|sea animal|transparent|seas and oceans|Jellyfish have no brain, no heart and no bones.
+swan|🦢|ہنس|water bird|white|lakes and rivers|Swans are large water birds with long graceful necks.
+pigeon|🕊️|کبوتر|bird|gray|cities and villages|Pigeons can find their way home from very far away.
+crow|🐦|کوا|bird|black|almost everywhere|Crows are among the smartest birds and can use tools.
+sparrow|🐦|چڑیا|small bird|brown|towns and villages|Sparrows are small birds that often live near people.
+flamingo|🦩|فلیمنگو|water bird|pink|lakes and lagoons|Flamingos get their pink color from the food they eat.
+mosquito|🦟|مچھر|insect|gray or brown|near water, worldwide|Only female mosquitoes bite, and some spread diseases like malaria and dengue.
+fly|🪰|مکھی|insect|gray or black|homes and fields|A housefly tastes with its feet.
+caterpillar|🐛|سنڈی|young insect|green|plants and gardens|A caterpillar later turns into a butterfly or moth.
+snail|🐌|گھونگھا|slow animal with a shell|brown|gardens and damp places|A snail carries its shell on its back.
+worm|🪱|کیڑا|soft animal|pink or brown|soil|Earthworms help keep soil healthy.
+lizard|🦎|چھپکلی|reptile|green or brown|warm places|Some lizards can drop their tail and grow a new one.
+dinosaur|🦖|ڈائنوسار|extinct reptile|many colors|lived millions of years ago|Most dinosaurs died out about 66 million years ago.
+cherry|🍒|چیری|fruit|red|orchards|A cherry has a small hard stone inside.
+peach|🍑|آڑو|fruit|orange-pink|orchards|A peach has soft fuzzy skin and one large stone.
+pear|🍐|ناشپاتی|fruit|green or yellow|orchards|Pears are sweet and juicy and shaped like a bell.
+coconut|🥥|ناریل|fruit|brown outside and white inside|tropical coasts|A coconut tree gives water, flesh and oil.
+kiwi|🥝|کیوی|fruit|green inside|orchards|Kiwi fruit is rich in vitamin C.
+cucumber|🥒|کھیرا|vegetable|green|farms and gardens|A cucumber is about 95 percent water.
+broccoli|🥦|بروکلی|vegetable|green|farms|Broccoli is a healthy vegetable full of vitamins.
+garlic|🧄|لہسن|vegetable|white|farms|Garlic adds flavor to food and has a strong smell.
+chili|🌶️|مرچ|spice|red or green|farms|Chilies are hot because of a chemical called capsaicin.
+mushroom|🍄|کھمبی|fungus|white or brown|damp soil and forests|Mushrooms are fungi, not plants.
+eggplant|🍆|بینگن|vegetable|purple|farms|Eggplant is called baingan in Urdu and is used in many curries.
+peanut|🥜|مونگ پھلی|legume|light brown|farms|Peanuts grow underground.
+honey|🍯|شہد|sweet food|golden|made by bees|Bees make honey from flower nectar.
+cheese|🧀|پنیر|dairy food|yellow or white|made from milk|Cheese is made from milk.
+butter|🧈|مکھن|dairy food|yellow|made from cream|Butter is made by churning cream.
+chocolate|🍫|چاکلیٹ|sweet|brown|made from cocoa beans|Chocolate is made from cocoa beans.
+icecream|🍦|آئس کریم|frozen sweet|many colors|shops and homes|Ice cream is made from milk or cream and sugar and served frozen.
+burger|🍔|برگر|food|brown and yellow|restaurants|A burger is a bun with a meat or vegetable patty.
+sandwich|🥪|سینڈوچ|food|many colors|homes and cafes|The sandwich is named after the Earl of Sandwich.
+noodles|🍜|نوڈلز|food|yellow|Asia|Noodles are long thin strips made from dough.
+coffee|☕|کافی|drink|brown|made from roasted beans|Coffee is made from roasted coffee beans.
+juice|🧃|جوس|drink|many colors|made from fruits|Juice is the liquid squeezed from fruit.
+water|💧|پانی|liquid|colorless|rivers, seas and rain|Water covers about 71 percent of Earth and all life needs it.
+salt|🧂|نمک|seasoning|white|sea water and mines|Pakistan has the Khewra Salt Mine, one of the largest in the world.
+sugar|🍬|چینی|sweetener|white|made from sugarcane or beet|Sugar is made from sugarcane or sugar beet.
+knife|🔪|چھری|tool|silver|kitchens|A knife has a sharp blade for cutting.
+spoon|🥄|چمچ|tool|silver|kitchens|A spoon is used to eat and stir.
+fork|🍴|کانٹا|tool|silver|kitchens|A fork has prongs for picking up food.
+scissors|✂️|قینچی|tool|silver|homes and offices|Scissors cut paper and cloth with two blades.
+hammer|🔨|ہتھوڑی|tool|gray and brown|workshops|A hammer is used to drive nails.
+pen|🖊️|قلم|writing tool|blue or black|schools and offices|A pen writes with ink.
+pencil|✏️|پنسل|writing tool|yellow|schools|A pencil writes with graphite and can be erased.
+ladder|🪜|سیڑھی|tool|brown or silver|homes and workshops|A ladder helps you climb up high.
+door|🚪|دروازہ|part of a building|brown|homes|A door opens and closes an entrance.
+window|🪟|کھڑکی|part of a building|clear glass|homes|A window lets light and air in.
+mirror|🪞|آئینہ|object|silver|homes|A mirror reflects light to show your image.
+television|📺|ٹی وی|device|black|homes|Television shows moving pictures and sound.
+radio|📻|ریڈیو|device|black or brown|homes and cars|Radio carries sound through waves in the air.
+battery|🔋|بیٹری|device|many colors|phones and cars|A battery stores energy to power devices.
+magnet|🧲|مقناطیس|object|red and silver|labs and homes|A magnet attracts iron.
+telescope|🔭|دوربین|instrument|black or white|observatories|A telescope makes faraway things like stars look closer.
+microscope|🔬|خوردبین|instrument|white|labs|A microscope shows tiny things the eye cannot see.
+glasses|👓|عینک|object|black or brown|worn on the face|Glasses help people see clearly.
+backpack|🎒|بستہ|bag|many colors|schools|A backpack carries books on your back.
+shoe|👟|جوتا|clothing|many colors|worn on the feet|Shoes protect the feet.
+shirt|👕|قمیض|clothing|many colors|worn on the body|A shirt covers the upper body.
+hat|👒|ٹوپی|clothing|many colors|worn on the head|A hat protects the head from sun and cold.
+ring|💍|انگوٹھی|jewelry|gold or silver|worn on a finger|A ring is worn on the finger.
+crown|👑|تاج|royal object|gold|worn by kings and queens|A crown is a sign of a ruler.
+money|💰|پیسہ|currency|many colors|used everywhere|Money is used to buy things and Pakistan's currency is the rupee.
+desert|🏜️|صحرا|dry land|sandy yellow|Asia, Africa and others|Pakistan has the Thar and Cholistan deserts.
+island|🏝️|جزیرہ|land in water|green and sandy|seas and oceans|An island is land surrounded by water.
+forest|🌲|جنگل|woodland|green|many countries|A forest is a large area full of trees.
+lake|🏞️|جھیل|body of water|blue|mountains and plains|A lake is water surrounded by land.
+waterfall|🌊|آبشار|flowing water|white and blue|mountains|A waterfall is where a river drops from a height.
+galaxy|🌌|کہکشاں|group of stars|many colors|space|Our galaxy is called the Milky Way and has billions of stars.
+planet|🪐|سیارہ|space body|many colors|orbits a star|Our solar system has eight planets.
+mars|🔴|مریخ|planet|red|fourth planet from the Sun|Mars is called the Red Planet.
+jupiter|🪐|مشتری|planet|orange and white bands|fifth planet from the Sun|Jupiter is the biggest planet in the solar system.
+saturn|🪐|زحل|planet|pale yellow|sixth planet from the Sun|Saturn is famous for its bright rings.
+comet|☄️|دم دار ستارہ|space body|white|orbits the Sun|A comet grows a glowing tail near the Sun.
+lightning|⚡|بجلی|weather|bright white|storm clouds|Lightning is a huge spark of electricity in the sky.
+tornado|🌪️|بگولا|weather|gray|open plains|A tornado is a spinning column of air.
+heart|❤️|دل|body part|red|inside the chest|The heart pumps blood around the body.
+brain|🧠|دماغ|body part|pink-gray|inside the head|The brain controls thinking and the whole body.
+eye|👁️|آنکھ|body part|many colors|on the face|Eyes let us see light and color.
+ear|👂|کان|body part|skin color|on the head|Ears let us hear and keep balance.
+hand|✋|ہاتھ|body part|skin color|at the end of the arm|A hand has five fingers.
+tooth|🦷|دانت|body part|white|in the mouth|An adult has 32 teeth.
+bone|🦴|ہڈی|body part|white|inside the body|An adult has 206 bones.
+doctor|🧑‍⚕️|ڈاکٹر|profession|white coat|hospitals and clinics|A doctor treats sick people.
+teacher|🧑‍🏫|استاد|profession|many colors|schools|A teacher helps students learn.
+farmer|🧑‍🌾|کسان|profession|many colors|farms|A farmer grows crops and raises animals.
+pilot|🧑‍✈️|پائلٹ|profession|uniform|airplanes|A pilot flies an airplane.
+engineer|👷|انجینئر|profession|many colors|offices and sites|An engineer designs and builds things.
+gold|🥇|سونا|metal|shiny yellow|mines and jewelry|Gold is a shiny yellow metal used for jewelry.
+silver|🥈|چاندی|metal|shiny white|mines and jewelry|Silver is a shiny white metal.
+iron|🔩|لوہا|metal|gray|mines and factories|Iron is a strong metal used to build things.
+diamond|💎|ہیرا|gemstone|clear and sparkling|mines|Diamond is the hardest natural material.
+oil|🛢️|تیل|fuel|black or brown|underground|Oil is used to make petrol and diesel.
+coal|⚫|کوئلہ|fuel|black|mines|Coal is a black rock burned for energy.
 """.trimIndent()
 
     val all: List<Thing> by lazy {
@@ -3387,7 +3502,7 @@ cake|🎂|کیک|food|many colors|celebrations|People often eat cake on birthday
         var best: Thing? = null
         var bl = 0
         for (t in all) {
-            val en = tokens.contains(t.key) || tokens.contains(t.key + "s") ||
+            val en = tokens.contains(t.key) || tokens.contains(t.key + "s") || (t.key.contains(' ') && low.contains(t.key)) ||
                 (t.key.endsWith("y") && tokens.contains(t.key.dropLast(1) + "ies"))
             val ur = t.ur.isNotEmpty() && low.contains(t.ur)
             if ((en || ur) && t.key.length > bl) {
@@ -3620,9 +3735,10 @@ object Xlate {
 
     fun retryQueue() {
         if (!online()) return
-        if (Imagen.queuedInstall() && !Imagen.downloading && !Imagen.importing && !Imagen.installed()) {
+        val qp = Imagen.queuedPack()
+        if (qp != null && !Imagen.downloading && !Imagen.importing && !Imagen.installed()) {
             val u = Hub.lang() == "ur"
-            Imagen.downloadSmall { ok, err -> Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err)) }
+            Imagen.downloadPack(qp) { ok, err -> Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err)) }
         }
         for (l in langs) {
             if (l.code != "en" && queued(l.code) && !installing.contains(l.code)) {
@@ -3733,7 +3849,7 @@ object Imagen {
     }
 
 
-    fun queuedInstall(): Boolean = Hub.flag("xq_img", false)
+    fun queuedInstall(): Boolean = queuedPack() != null
 
     fun doneMsg(ur: Boolean): String =
         if (ur) "\u2705 فوٹو جیسی تصاویر کی لائبریری انسٹال ہو گئی۔ اب لکھیں: sher ki tasveer banao، یا: draw a mountain lake at sunset"
@@ -3830,7 +3946,7 @@ object Imagen {
         }
         gen = null
         root().deleteRecursively()
-        smallRoot().deleteRecursively()
+        for (p in packs) packRoot(p).deleteRecursively()
         lastPrompt = null
     }
 
@@ -3947,7 +4063,16 @@ object Imagen {
         "badi" to "big", "chota" to "small", "choti" to "small", "khoobsurat" to "beautiful", "sundar" to "beautiful",
         "purana" to "old", "naya" to "new", "par" to "on", "mein" to "in", "me" to "in", "andar" to "inside",
         "saath" to "with", "neeche" to "under", "upar" to "above", "samne" to "in front of", "aur" to "and",
-        "baghair" to "without", "hawai" to "flying"
+        "baghair" to "without", "hawai" to "flying",
+        "tendua" to "leopard", "chita" to "cheetah", "gainda" to "rhino", "gadha" to "donkey", "bhains" to "buffalo",
+        "chooha" to "mouse", "kauwa" to "crow", "kabootar" to "pigeon", "machar" to "mosquito", "makhi" to "fly",
+        "chhipkali" to "lizard", "kekra" to "crab", "dil" to "heart", "dimagh" to "brain", "aankh" to "eye",
+        "kaan" to "ear", "haath" to "hand", "dant" to "tooth", "ustad" to "teacher", "kisan" to "farmer",
+        "sona" to "gold", "chandi" to "silver", "heera" to "diamond", "paani" to "water", "pani" to "water",
+        "namak" to "salt", "chini" to "sugar", "shehad" to "honey", "pyaz" to "onion", "lehsan" to "garlic",
+        "mirch" to "chili", "khira" to "cucumber", "baingan" to "eggplant", "kitab" to "book", "qalam" to "pen",
+        "darwaza" to "door", "khirki" to "window", "sheesha" to "mirror", "chabi" to "key", "chatri" to "umbrella",
+        "joota" to "shoe", "jootay" to "shoe", "topi" to "hat", "paisa" to "money", "kuta" to "dog", "gaadi" to "car"
     )
 
     private val urd: Map<String, String> = mapOf(
@@ -4016,11 +4141,24 @@ object Imagen {
 
     /** The engine is looked up at run time, so the app also installs and works on every phone without it. */
 
-    const val SMALL_REPO = "danyalmalik/tiny-sd-ONNX-WebGPU"
+    class Pack(val id: String, val repo: String, val dir: String, val label: String, val mb: Int)
 
-    fun smallRoot(): java.io.File = java.io.File(Hub.app.filesDir, "imagegen_onnx")
+    val packs = listOf(
+        Pack("tiny", "vikasghodke/tiny-sd-webgpu-500mb", "imagegen_onnx_tiny", "Tiny", 465),
+        Pack("small", "danyalmalik/tiny-sd-ONNX-WebGPU", "imagegen_onnx", "Small", 1000)
+    )
 
-    fun smallInstalled(): Boolean = java.io.File(smallRoot(), "complete.flag").exists()
+    fun packRoot(p: Pack): java.io.File = java.io.File(Hub.app.filesDir, p.dir)
+
+    fun packDone(p: Pack): Boolean = java.io.File(packRoot(p), "complete.flag").exists()
+
+    fun activePack(): Pack? = packs.firstOrNull { packDone(it) }
+
+    fun smallInstalled(): Boolean = activePack() != null
+
+    fun smallRoot(): java.io.File = packRoot(activePack() ?: packs[0])
+
+    fun queuedPack(): Pack? = packs.firstOrNull { Hub.flag("xq_img_" + it.id, false) }
 
     fun generate(core: String): android.graphics.Bitmap? {
         if (!smallInstalled()) return generateMp(core)
@@ -4033,7 +4171,7 @@ object Imagen {
         val m = cls.getMethod("generate", String::class.java, String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         val prompt = core + ", photorealistic, highly detailed, natural lighting, sharp focus"
         try {
-            return m.invoke(inst, smallRoot().absolutePath, prompt, 16, (System.currentTimeMillis() % 100000).toInt()) as android.graphics.Bitmap
+            return m.invoke(inst, smallRoot().absolutePath, prompt, 14, (System.currentTimeMillis() % 100000).toInt()) as android.graphics.Bitmap
         } catch (e: java.lang.reflect.InvocationTargetException) {
             throw (e.targetException ?: e)
         }
@@ -4067,12 +4205,16 @@ object Imagen {
         input.close()
     }
 
-    /** Downloads the small picture model (about 1 GB) file by file, resumes after a lost connection. */
-    fun downloadSmall(done: (Boolean, String?) -> Unit) {
+    private fun keepFile(p: Pack, n: String): Boolean =
+        if (p.id == "tiny") n.endsWith(".onnx")
+        else listOf("text_encoder/", "unet/", "vae_decoder/", "tokenizer/", "scheduler/").any { n.startsWith(it) } && !n.endsWith(".md")
+
+    /** Downloads a small picture model file by file, resumes after a lost connection. */
+    fun downloadPack(p: Pack, done: (Boolean, String?) -> Unit) {
         if (downloading || importing) return
-        val root = smallRoot()
-        if (!root.exists() && Hub.app.filesDir.usableSpace < 1500L * 1024 * 1024) {
-            done(false, "Not enough free storage. About 1.5 GB is needed.")
+        val root = packRoot(p)
+        if (!root.exists() && Hub.app.filesDir.usableSpace < (p.mb + 500L) * 1024 * 1024) {
+            done(false, "Not enough free storage. About " + (p.mb + 500) + " MB is needed.")
             return
         }
         downloading = true
@@ -4082,7 +4224,7 @@ object Imagen {
             var err: String? = null
             var retryLater = false
             try {
-                val api = java.net.URL("https://huggingface.co/api/models/" + SMALL_REPO + "?blobs=true").openConnection() as java.net.HttpURLConnection
+                val api = java.net.URL("https://huggingface.co/api/models/" + p.repo + "?blobs=true").openConnection() as java.net.HttpURLConnection
                 api.connectTimeout = 20000
                 api.readTimeout = 30000
                 api.setRequestProperty("User-Agent", "BtChat/1.0")
@@ -4095,14 +4237,13 @@ object Imagen {
                 for (i in 0 until sib.length()) {
                     val o = sib.getJSONObject(i)
                     val n = o.getString("rfilename")
-                    val keep = listOf("text_encoder/", "unet/", "vae_decoder/", "tokenizer/", "scheduler/").any { n.startsWith(it) } && !n.endsWith(".md")
-                    if (keep) {
-                        urls.add("https://huggingface.co/" + SMALL_REPO + "/resolve/main/" + n)
+                    if (keepFile(p, n)) {
+                        urls.add("https://huggingface.co/" + p.repo + "/resolve/main/" + n)
                         dests.add(n)
                         sizes.add(o.optLong("size", 0L))
                     }
                 }
-                if (dests.none { it.startsWith("unet/") && it.endsWith(".onnx") }) throw IllegalStateException("Model files were not found on the server")
+                if (dests.none { it.contains("unet") && it.endsWith(".onnx") }) throw IllegalStateException("Model files were not found on the server")
                 if (!dests.contains("tokenizer/vocab.json")) {
                     urls.add("https://huggingface.co/openai/clip-vit-base-patch32/resolve/main/vocab.json")
                     dests.add("tokenizer/vocab.json")
@@ -4127,17 +4268,17 @@ object Imagen {
                     doneBytes += had
                     httpFetch(urls[i], f) { n ->
                         doneBytes += n
-                        val p = (doneBytes * 100 / total).toInt().coerceAtMost(99)
-                        if (p != lastP) {
-                            lastP = p
-                            progress = p
+                        val pc = (doneBytes * 100 / total).toInt().coerceAtMost(99)
+                        if (pc != lastP) {
+                            lastP = pc
+                            progress = pc
                             onProgress?.invoke()
                         }
                     }
                     if (exp > 1500000L && f.length() != exp) throw java.io.IOException("Connection lost")
                 }
-                val okParts = listOf("text_encoder", "unet", "vae_decoder").all { d ->
-                    java.io.File(root, d).listFiles()?.any { it.name.endsWith(".onnx") } == true
+                val okParts = listOf("text_encoder", "unet", "decoder").all { key ->
+                    root.walkTopDown().any { it.isFile && it.name.endsWith(".onnx") && it.path.removePrefix(root.path).contains(key) }
                 }
                 if (!okParts) throw IllegalStateException("Some model parts are missing")
                 java.io.File(root, "complete.flag").writeText("ok")
@@ -4150,7 +4291,7 @@ object Imagen {
             }
             downloading = false
             progress = 100
-            if (ok) Hub.setFlag("xq_img", false) else if (retryLater) Hub.setFlag("xq_img", true)
+            if (ok) Hub.setFlag("xq_img_" + p.id, false) else if (retryLater) Hub.setFlag("xq_img_" + p.id, true)
             done(ok, err)
             onProgress?.invoke()
         }.start()

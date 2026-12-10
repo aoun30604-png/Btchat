@@ -68,8 +68,8 @@ android {
         applicationId = "com.aoun.btchat"
         minSdk = 24
         targetSdk = 34
-        versionCode = 26
-        versionName = "5.3"
+        versionCode = 27
+        versionName = "5.4"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {

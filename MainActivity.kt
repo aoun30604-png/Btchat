@@ -2786,13 +2786,14 @@ class MainActivity : Activity(), UiListener {
         Xlate.retryQueue()
     }
 
-    private fun startImageInstall() {
+    private fun startImageInstall(p: Imagen.Pack) {
         val ur = Hub.lang() == "ur"
-        val msg = if (ur) tr("IMG_CONFIRM") else "This downloads about 1 GB from Hugging Face (Tiny Stable Diffusion, CreativeML OpenRAIL-M license) and needs about 1.5 GB of free space. Use Wi-Fi if you can. If the network drops, it continues from the same place when the network is back. A picture can take several minutes on a phone."
+        val msg = if (ur) "یہ Hugging Face سے تقریباً " + p.mb + " MB ڈاؤن لوڈ کرے گا (" + p.repo + "، CreativeML OpenRAIL-M لائسنس) اور تقریباً " + (p.mb + 500) + " MB خالی جگہ چاہیے۔ ہو سکے تو Wi-Fi استعمال کریں۔ نیٹ ٹوٹ جائے تو وہیں سے جاری ہو جائے گا۔ فون پر ایک تصویر میں کئی منٹ لگ سکتے ہیں۔"
+        else "This downloads about " + p.mb + " MB from Hugging Face (" + p.repo + ", CreativeML OpenRAIL-M license) and needs about " + (p.mb + 500) + " MB of free space. Use Wi-Fi if you can. If the network drops, it continues from the same place when the network is back. A picture can take several minutes on a phone."
         dlg().setTitle(tr("Install picture library")).setMessage(msg)
             .setPositiveButton(tr("Install")) { _, _ ->
                 Imagen.onProgress = { runOnUiThread { renderLibs() } }
-                Imagen.downloadSmall { ok, err ->
+                Imagen.downloadPack(p) { ok, err ->
                     runOnUiThread { renderLibs() }
                     val u = Hub.lang() == "ur"
                     Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err))
@@ -2846,9 +2847,12 @@ class MainActivity : Activity(), UiListener {
             else tr("Not installed")
             ic.addView(label(imgState, 12f, if (imgInstalled) teal else gray))
             ic.addView(label(tr("Small model of about 1 GB. Needs 3 GB RAM or more; a picture can take several minutes."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
-            val bInst = btn("Install small model (about 1 GB)", btnBg, btnFg) { startImageInstall() }
+            val bInst = btn("Install tiny model (about 0.5 GB)", btnBg, btnFg) { startImageInstall(Imagen.packs[0]) }
             bInst.isEnabled = !Imagen.importing && !Imagen.downloading && !imgInstalled
             ic.addView(bInst, lp(M, W))
+            val bInst2 = btn("Install small model (about 1 GB)", btnBg, btnFg) { startImageInstall(Imagen.packs[1]) }
+            bInst2.isEnabled = !Imagen.importing && !Imagen.downloading && !imgInstalled
+            ic.addView(bInst2, lp(M, W))
             val irow = LinearLayout(this)
             val bImp = btn("Import model (.zip)", btnBg, btnFg) {
                 val it2 = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -4587,6 +4591,7 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Install tiny model (about 0.5 GB)" to "چھوٹا ترین ماڈل انسٹال (تقریباً 0.5 GB)",
         "Install small model (about 1 GB)" to "چھوٹا ماڈل انسٹال (تقریباً 1 GB)",
         "Install picture library" to "تصویری لائبریری انسٹال کریں",
         "IMG_CONFIRM" to "یہ Hugging Face سے تقریباً 1 GB ڈاؤن لوڈ کرے گا (Tiny Stable Diffusion، CreativeML OpenRAIL-M لائسنس) اور تقریباً 1.5 GB خالی جگہ چاہیے۔ ہو سکے تو Wi-Fi استعمال کریں۔ نیٹ ٹوٹ جائے تو وہیں سے جاری ہو جائے گا۔ فون پر ایک تصویر میں کئی منٹ لگ سکتے ہیں۔",
