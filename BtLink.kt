@@ -1798,7 +1798,7 @@ object Hub {
                     }
                     Imagen.busy = true
                     val crashNote = if (!crashed) "" else if (ur) "\n\u26A0\uFE0F پچھلی بار ایپ تصویر بناتے ہوئے بند ہو گئی تھی، شاید فون کی میموری کم ہے۔ میں دوبارہ کوشش کر رہا ہوں۔" else "\n\u26A0\uFE0F Last time the app closed while creating a picture, maybe the phone is low on memory. I am trying again."
-                    aiText((if (ur) "\u23F3 تصویر بن رہی ہے... فون کے حساب سے کچھ منٹ لگ سکتے ہیں۔" else "\u23F3 Creating your picture... this can take a few minutes on a phone.") + Imagen.weakNote(ur) + crashNote)
+                    aiText((if (ur) "\u23F3 تصویر بن رہی ہے... فون کے حساب سے کئی منٹ لگ سکتے ہیں۔ ایپ کھلی رکھیں۔" else "\u23F3 Creating your picture... this can take a few minutes on a phone.") + Imagen.weakNote(ur) + crashNote)
                     Imagen.buildPrompt(text) { phrase ->
                         Thread {
                             try {
@@ -3622,7 +3622,7 @@ object Xlate {
         if (!online()) return
         if (Imagen.queuedInstall() && !Imagen.downloading && !Imagen.importing && !Imagen.installed()) {
             val u = Hub.lang() == "ur"
-            Imagen.download { ok, err -> Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err)) }
+            Imagen.downloadSmall { ok, err -> Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err)) }
         }
         for (l in langs) {
             if (l.code != "en" && queued(l.code) && !installing.contains(l.code)) {
@@ -3711,9 +3711,11 @@ object Imagen {
         return if (bc >= 3 && size > 300L * 1024 * 1024) b else null
     }
 
-    fun installed(): Boolean = modelDir() != null
+    fun installed(): Boolean = smallInstalled() || modelDir() != null
 
-    fun sizeMb(): Long = (modelDir()?.listFiles { f -> f.isFile }?.sumOf { it.length() } ?: 0L) / 1048576
+    fun sizeMb(): Long =
+        if (smallInstalled()) smallRoot().walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1048576
+        else (modelDir()?.listFiles { f -> f.isFile }?.sumOf { it.length() } ?: 0L) / 1048576
 
     fun ramMb(): Long {
         val am = Hub.app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
@@ -3828,6 +3830,7 @@ object Imagen {
         }
         gen = null
         root().deleteRecursively()
+        smallRoot().deleteRecursively()
         lastPrompt = null
     }
 
@@ -4012,7 +4015,148 @@ object Imagen {
     private const val P = "com.google.mediapipe.tasks.vision.imagegenerator.ImageGenerator"
 
     /** The engine is looked up at run time, so the app also installs and works on every phone without it. */
+
+    const val SMALL_REPO = "danyalmalik/tiny-sd-ONNX-WebGPU"
+
+    fun smallRoot(): java.io.File = java.io.File(Hub.app.filesDir, "imagegen_onnx")
+
+    fun smallInstalled(): Boolean = java.io.File(smallRoot(), "complete.flag").exists()
+
     fun generate(core: String): android.graphics.Bitmap? {
+        if (!smallInstalled()) return generateMp(core)
+        val cls: Class<*> = try {
+            Class.forName("com.aoun.btchat.OnnxSd")
+        } catch (e: Throwable) {
+            throw IllegalStateException("This build has no image engine.")
+        }
+        val inst = cls.getField("INSTANCE").get(null)
+        val m = cls.getMethod("generate", String::class.java, String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        val prompt = core + ", photorealistic, highly detailed, natural lighting, sharp focus"
+        try {
+            return m.invoke(inst, smallRoot().absolutePath, prompt, 16, (System.currentTimeMillis() % 100000).toInt()) as android.graphics.Bitmap
+        } catch (e: java.lang.reflect.InvocationTargetException) {
+            throw (e.targetException ?: e)
+        }
+    }
+
+    private fun httpFetch(urlStr: String, dest: java.io.File, onBytes: (Long) -> Unit) {
+        dest.parentFile?.mkdirs()
+        val have = if (dest.exists()) dest.length() else 0L
+        val conn = java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 20000
+        conn.readTimeout = 30000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("Accept-Encoding", "identity")
+        conn.setRequestProperty("User-Agent", "BtChat/1.0")
+        if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-")
+        conn.connect()
+        val code = conn.responseCode
+        if (code == 416) return
+        if (code != 200 && code != 206) throw java.io.IOException("Server answered " + code)
+        val append = code == 206
+        val input = conn.inputStream
+        java.io.FileOutputStream(dest, append).use { fo ->
+            val buf = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                fo.write(buf, 0, n)
+                onBytes(n.toLong())
+            }
+        }
+        input.close()
+    }
+
+    /** Downloads the small picture model (about 1 GB) file by file, resumes after a lost connection. */
+    fun downloadSmall(done: (Boolean, String?) -> Unit) {
+        if (downloading || importing) return
+        val root = smallRoot()
+        if (!root.exists() && Hub.app.filesDir.usableSpace < 1500L * 1024 * 1024) {
+            done(false, "Not enough free storage. About 1.5 GB is needed.")
+            return
+        }
+        downloading = true
+        progress = 0
+        Thread {
+            var ok = false
+            var err: String? = null
+            var retryLater = false
+            try {
+                val api = java.net.URL("https://huggingface.co/api/models/" + SMALL_REPO + "?blobs=true").openConnection() as java.net.HttpURLConnection
+                api.connectTimeout = 20000
+                api.readTimeout = 30000
+                api.setRequestProperty("User-Agent", "BtChat/1.0")
+                if (api.responseCode != 200) throw java.io.IOException("Server answered " + api.responseCode)
+                val txt = api.inputStream.bufferedReader().use { it.readText() }
+                val sib = org.json.JSONObject(txt).getJSONArray("siblings")
+                val urls = ArrayList<String>()
+                val dests = ArrayList<String>()
+                val sizes = ArrayList<Long>()
+                for (i in 0 until sib.length()) {
+                    val o = sib.getJSONObject(i)
+                    val n = o.getString("rfilename")
+                    val keep = listOf("text_encoder/", "unet/", "vae_decoder/", "tokenizer/", "scheduler/").any { n.startsWith(it) } && !n.endsWith(".md")
+                    if (keep) {
+                        urls.add("https://huggingface.co/" + SMALL_REPO + "/resolve/main/" + n)
+                        dests.add(n)
+                        sizes.add(o.optLong("size", 0L))
+                    }
+                }
+                if (dests.none { it.startsWith("unet/") && it.endsWith(".onnx") }) throw IllegalStateException("Model files were not found on the server")
+                if (!dests.contains("tokenizer/vocab.json")) {
+                    urls.add("https://huggingface.co/openai/clip-vit-base-patch32/resolve/main/vocab.json")
+                    dests.add("tokenizer/vocab.json")
+                    sizes.add(1000000L)
+                }
+                if (!dests.contains("tokenizer/merges.txt")) {
+                    urls.add("https://huggingface.co/openai/clip-vit-base-patch32/resolve/main/merges.txt")
+                    dests.add("tokenizer/merges.txt")
+                    sizes.add(525000L)
+                }
+                val total = sizes.sum().coerceAtLeast(1L)
+                var doneBytes = 0L
+                var lastP = -1
+                for (i in dests.indices) {
+                    val f = java.io.File(root, dests[i])
+                    val exp = sizes[i]
+                    val had = if (f.exists()) f.length() else 0L
+                    if (exp > 0 && had == exp) {
+                        doneBytes += exp
+                        continue
+                    }
+                    doneBytes += had
+                    httpFetch(urls[i], f) { n ->
+                        doneBytes += n
+                        val p = (doneBytes * 100 / total).toInt().coerceAtMost(99)
+                        if (p != lastP) {
+                            lastP = p
+                            progress = p
+                            onProgress?.invoke()
+                        }
+                    }
+                    if (exp > 1500000L && f.length() != exp) throw java.io.IOException("Connection lost")
+                }
+                val okParts = listOf("text_encoder", "unet", "vae_decoder").all { d ->
+                    java.io.File(root, d).listFiles()?.any { it.name.endsWith(".onnx") } == true
+                }
+                if (!okParts) throw IllegalStateException("Some model parts are missing")
+                java.io.File(root, "complete.flag").writeText("ok")
+                ok = true
+            } catch (t: java.io.IOException) {
+                err = t.message ?: "Download failed"
+                retryLater = true
+            } catch (t: Throwable) {
+                err = t.message ?: "Download failed"
+            }
+            downloading = false
+            progress = 100
+            if (ok) Hub.setFlag("xq_img", false) else if (retryLater) Hub.setFlag("xq_img", true)
+            done(ok, err)
+            onProgress?.invoke()
+        }.start()
+    }
+
+    private fun generateMp(core: String): android.graphics.Bitmap? {
         val dir = modelDir() ?: return null
         val cls: Class<*> = try {
             Class.forName(P)

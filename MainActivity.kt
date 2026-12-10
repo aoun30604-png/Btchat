@@ -2788,11 +2788,11 @@ class MainActivity : Activity(), UiListener {
 
     private fun startImageInstall() {
         val ur = Hub.lang() == "ur"
-        val msg = if (ur) tr("IMG_CONFIRM") else "This downloads about 2 GB from Hugging Face (Stable Diffusion 1.5, CreativeML OpenRAIL-M license) and needs about 4.5 GB of free space while installing. Use Wi-Fi if you can. If the network drops, it continues from the same place when the network is back."
+        val msg = if (ur) tr("IMG_CONFIRM") else "This downloads about 1 GB from Hugging Face (Tiny Stable Diffusion, CreativeML OpenRAIL-M license) and needs about 1.5 GB of free space. Use Wi-Fi if you can. If the network drops, it continues from the same place when the network is back. A picture can take several minutes on a phone."
         dlg().setTitle(tr("Install picture library")).setMessage(msg)
             .setPositiveButton(tr("Install")) { _, _ ->
                 Imagen.onProgress = { runOnUiThread { renderLibs() } }
-                Imagen.download { ok, err ->
+                Imagen.downloadSmall { ok, err ->
                     runOnUiThread { renderLibs() }
                     val u = Hub.lang() == "ur"
                     Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err))
@@ -2845,8 +2845,8 @@ class MainActivity : Activity(), UiListener {
             else if (Imagen.queuedInstall()) tr("Waiting for network")
             else tr("Not installed")
             ic.addView(label(imgState, 12f, if (imgInstalled) teal else gray))
-            ic.addView(label(tr("Needs a model file of about 2 GB. Works best on phones with 6 GB RAM or more."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
-            val bInst = btn("Install (about 2 GB)", btnBg, btnFg) { startImageInstall() }
+            ic.addView(label(tr("Small model of about 1 GB. Needs 3 GB RAM or more; a picture can take several minutes."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
+            val bInst = btn("Install small model (about 1 GB)", btnBg, btnFg) { startImageInstall() }
             bInst.isEnabled = !Imagen.importing && !Imagen.downloading && !imgInstalled
             ic.addView(bInst, lp(M, W))
             val irow = LinearLayout(this)
@@ -2864,7 +2864,6 @@ class MainActivity : Activity(), UiListener {
             }
             bHow.textSize = 12f
             irow.addView(bHow, lp(0, W, 1f))
-            ic.addView(irow, lp(M, W))
             if (imgInstalled && !Imagen.importing) {
                 val bDel = btn("Remove", btnBg, btnFg) {
                     Thread {
@@ -4588,14 +4587,14 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
-        "Install (about 2 GB)" to "انسٹال (تقریباً 2 GB)",
+        "Install small model (about 1 GB)" to "چھوٹا ماڈل انسٹال (تقریباً 1 GB)",
         "Install picture library" to "تصویری لائبریری انسٹال کریں",
-        "IMG_CONFIRM" to "یہ Hugging Face سے تقریباً 2 GB ڈاؤن لوڈ کرے گا (Stable Diffusion 1.5، CreativeML OpenRAIL-M لائسنس) اور انسٹال کے دوران تقریباً 4.5 GB خالی جگہ چاہیے۔ ہو سکے تو Wi-Fi استعمال کریں۔ نیٹ ٹوٹ جائے تو واپس آنے پر وہیں سے جاری ہو جائے گا۔",
+        "IMG_CONFIRM" to "یہ Hugging Face سے تقریباً 1 GB ڈاؤن لوڈ کرے گا (Tiny Stable Diffusion، CreativeML OpenRAIL-M لائسنس) اور تقریباً 1.5 GB خالی جگہ چاہیے۔ ہو سکے تو Wi-Fi استعمال کریں۔ نیٹ ٹوٹ جائے تو وہیں سے جاری ہو جائے گا۔ فون پر ایک تصویر میں کئی منٹ لگ سکتے ہیں۔",
         "Realistic pictures (offline)" to "فوٹو جیسی تصاویر (آف لائن)",
         "Not installed" to "انسٹال نہیں",
         "Installed" to "انسٹال ہے",
         "Importing..." to "امپورٹ ہو رہا ہے...",
-        "Needs a model file of about 2 GB. Works best on phones with 6 GB RAM or more." to "تقریباً 2 GB کی ماڈل فائل چاہیے۔ 6 GB یا زیادہ RAM والے فون پر بہترین چلتا ہے۔",
+        "Small model of about 1 GB. Needs 3 GB RAM or more; a picture can take several minutes." to "چھوٹا ماڈل تقریباً 1 GB کا ہے۔ کم از کم 3 GB RAM چاہیے؛ ایک تصویر میں کئی منٹ لگ سکتے ہیں۔",
         "Import model (.zip)" to "ماڈل امپورٹ (.zip)",
         "How to get the model" to "ماڈل کیسے حاصل کریں",
         "Save last picture" to "آخری تصویر محفوظ کریں",
