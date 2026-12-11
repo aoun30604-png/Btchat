@@ -1307,6 +1307,10 @@ class MainActivity : Activity(), UiListener {
             return
         }
         when (req) {
+            33 -> {
+                val said = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                if (said != null) chatInput?.append(said)
+            }
             32 -> {
                 val qu = data?.data
                 if (qu != null) decodeQrImage(qu)
@@ -1397,7 +1401,16 @@ class MainActivity : Activity(), UiListener {
     }
 
     override fun onMessagesChanged(peerId: String) {
-        runOnUiThread { refreshCurrent() }
+        runOnUiThread {
+            refreshCurrent()
+            if (peerId == Hub.AI_ID && autoSpeak && chatPeer == Hub.AI_ID) {
+                val last = Hub.db.msgs(Hub.AI_ID).lastOrNull()
+                if (last != null && !last.mine && !last.isFile && last.id != lastSpokenId && last.text.isNotBlank() && !last.text.startsWith("\u23F3")) {
+                    lastSpokenId = last.id
+                    speak(last.text)
+                }
+            }
+        }
     }
 
     override fun onCallStateChanged() {
@@ -2341,6 +2354,24 @@ class MainActivity : Activity(), UiListener {
                 if (lastPic != null) saveToPhone(lastPic) else toast("No picture to save yet.")
             }
             chips.addView(saveChip, lp(W, W).apply { rightMargin = dp(8) })
+            autoSpeak = Hub.flag("auto_speak", false)
+            val speakChip = label("", 13f, Color.WHITE)
+            val setSpeakLabel = { speakChip.text = "\uD83D\uDD0A " + tr("Read aloud") + ": " + tr(if (autoSpeak) "On" else "Off") }
+            setSpeakLabel()
+            speakChip.background = rounded(Color.parseColor("#2563EB"), 18)
+            speakChip.setPadding(dp(14), dp(7), dp(14), dp(7))
+            speakChip.setOnClickListener {
+                autoSpeak = !autoSpeak
+                Hub.setFlag("auto_speak", autoSpeak)
+                setSpeakLabel()
+                if (autoSpeak) initTts() else tts?.stop()
+            }
+            chips.addView(speakChip, lp(W, W).apply { rightMargin = dp(8) })
+            val micChip = label("\uD83C\uDFA4 " + tr("Dictate"), 13f, Color.WHITE)
+            micChip.background = rounded(Color.parseColor("#B45309"), 18)
+            micChip.setPadding(dp(14), dp(7), dp(14), dp(7))
+            micChip.setOnClickListener { startDictation() }
+            chips.addView(micChip, lp(W, W).apply { rightMargin = dp(8) })
             for (s in arrayOf("Help", "translate to urdu: Good morning", "Draw a sunset over the sea", "What time is it", "How do I add a friend", "Tell me a joke", "Capital of Pakistan", "15% of 200")) {
                 val chip = label(s, 13f, btnFg)
                 chip.background = rippleRounded(btnBg, 18)
@@ -2992,6 +3023,52 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
+    // ================= Voice: read aloud and speak to type =================
+
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var ttsReady = false
+    private var autoSpeak = false
+    private var lastSpokenId = 0L
+
+    private fun initTts() {
+        if (tts != null) return
+        tts = android.speech.tts.TextToSpeech(this) { st -> ttsReady = st == android.speech.tts.TextToSpeech.SUCCESS }
+    }
+
+    private fun speak(text: String, tries: Int = 0) {
+        initTts()
+        val t = tts
+        if (t == null || !ttsReady) {
+            if (tries < 8) handler.postDelayed({ speak(text, tries + 1) }, 400) else toast("Voice engine is not ready.")
+            return
+        }
+        val urdu = text.any { it in '\u0600'..'\u06FF' }
+        val loc = if (urdu) java.util.Locale("ur", "PK") else java.util.Locale.US
+        val r = t.setLanguage(loc)
+        if (r == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || r == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) {
+            toast("This language voice is not installed on the phone.")
+            try {
+                startActivity(Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+            } catch (e: Exception) {
+            }
+            return
+        }
+        t.speak(text.take(1500), android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "btchat")
+    }
+
+    private fun startDictation() {
+        dlg().setTitle(tr("Speak your message")).setItems(arrayOf("اردو", "English")) { _, w ->
+            val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, if (w == 0) "ur-PK" else "en-US")
+            try {
+                startActivityForResult(i, 33)
+            } catch (e: Exception) {
+                toast("Voice typing is not available on this phone.")
+            }
+        }.show()
+    }
+
     private fun reactMenu(m: Msg) {
         val emojis = arrayOf("\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F")
         val mine = Hub.db.myReact(m.id, m.peerId)
@@ -3008,6 +3085,7 @@ class MainActivity : Activity(), UiListener {
         val keys = ArrayList<String>()
         keys.add("Reply")
         if (m.peerId != Hub.AI_ID) keys.add("React")
+        if (!m.isFile && m.text.isNotBlank()) keys.add("Speak")
         if (!m.isFile) keys.add("Copy")
         if (!m.isFile || m.progress >= 100) keys.add("Share / Email")
         if (m.isFile && m.progress >= 100) keys.add("Save to phone")
@@ -3026,6 +3104,7 @@ class MainActivity : Activity(), UiListener {
                     }
                     "Reply" -> setReply(m)
                     "React" -> reactMenu(m)
+                    "Speak" -> speak(m.text)
                     "Translate" -> translateMsg(m)
                     "Forward" -> forwardMsg(m)
                     "Share / Email" -> shareMsg(m)
@@ -4755,6 +4834,10 @@ class MainActivity : Activity(), UiListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        try {
+            tts?.shutdown()
+        } catch (e: Exception) {
+        }
         if (recorder != null) finishRecording(false)
         stopCamera()
         stopPlay()
@@ -4834,6 +4917,15 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Speak" to "بول کر سنائیں",
+        "Speak your message" to "اپنا پیغام بولیں",
+        "Read aloud" to "بلند آواز سے پڑھیں",
+        "Dictate" to "بول کر لکھیں",
+        "On" to "آن",
+        "Off" to "آف",
+        "Voice engine is not ready." to "آواز کا انجن ابھی تیار نہیں۔",
+        "This language voice is not installed on the phone." to "اس زبان کی آواز فون میں انسٹال نہیں۔",
+        "Voice typing is not available on this phone." to "اس فون پر بول کر لکھنے کی سہولت موجود نہیں۔",
         "My QR code" to "میرا QR کوڈ",
         "Scan QR code" to "QR کوڈ اسکین کریں",
         "Pick QR image" to "QR والی تصویر چنیں",
