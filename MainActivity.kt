@@ -1068,6 +1068,10 @@ class MainActivity : Activity(), UiListener {
             if (padMode == 0) moveTaskToBack(true) else hideLock()
             return
         }
+        if (scanView != null) {
+            closeScanner()
+            return
+        }
         if (libsView != null) {
             closeLibs()
             return
@@ -1224,6 +1228,10 @@ class MainActivity : Activity(), UiListener {
             askCorePermissions()
             return
         }
+        if (c == 5) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openScanner() else toast("Camera permission is needed to scan.")
+            return
+        }
         if (c == 4) {
             val pp = pendingVideoPeer
             pendingVideoPeer = null
@@ -1299,6 +1307,10 @@ class MainActivity : Activity(), UiListener {
             return
         }
         when (req) {
+            32 -> {
+                val qu = data?.data
+                if (qu != null) decodeQrImage(qu)
+            }
             31 -> {
                 val u = data?.data
                 if (u != null) startModelImport(u)
@@ -2090,6 +2102,10 @@ class MainActivity : Activity(), UiListener {
         idRow.addView(btn("Add", teal, Color.WHITE) { addById(idIn.text.toString()) }, lp(W, W).apply { leftMargin = dp(8) })
         idCard.addView(idRow)
         root.addView(idCard, lp(M, W).apply { setMargins(dp(14), dp(4), dp(14), dp(8)) })
+        val qrRow = LinearLayout(this)
+        qrRow.addView(btn("My QR code", btnBg, btnFg) { showMyQr() }, lp(0, W, 1f).apply { rightMargin = dp(6) })
+        qrRow.addView(btn("Scan QR code", teal, Color.WHITE) { startQrScan() }, lp(0, W, 1f).apply { leftMargin = dp(6) })
+        root.addView(qrRow, lp(M, W).apply { setMargins(dp(14), 0, dp(14), dp(8)) })
         val status = label("", 14f, teal)
         status.setPadding(dp(16), 0, dp(16), dp(8))
 
@@ -4095,6 +4111,209 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
+    // ================= QR code: show mine / scan a friend's =================
+
+    private var scanView: View? = null
+    private var qrCam: android.hardware.Camera? = null
+    @Volatile private var qrDecoding = false
+    @Volatile private var qrDone = false
+
+    private fun myQrText(): String = "btchat://add?id=" + Hub.myId + "&n=" + Uri.encode(Hub.myName)
+
+    private fun qrBitmap(text: String, size: Int): Bitmap {
+        val mx = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, size, size)
+        val px = IntArray(size * size)
+        for (y in 0 until size) for (x in 0 until size) px[y * size + x] = if (mx.get(x, y)) Color.BLACK else Color.WHITE
+        val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        b.setPixels(px, 0, size, 0, 0, size, size)
+        return b
+    }
+
+    private fun showMyQr() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.gravity = Gravity.CENTER_HORIZONTAL
+        box.setPadding(dp(20), dp(12), dp(20), 0)
+        val iv = ImageView(this)
+        iv.setImageBitmap(qrBitmap(myQrText(), 720))
+        iv.setBackgroundColor(Color.WHITE)
+        iv.setPadding(dp(8), dp(8), dp(8), dp(8))
+        box.addView(iv, lp(dp(260), dp(260)))
+        box.addView(label(Hub.myId, 22f, ink).apply {
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(4))
+        })
+        box.addView(label(tr("Your friend scans this code in Add a phone, Scan QR code. Keep BT Chat open on both phones."), 12f, gray).apply { gravity = Gravity.CENTER })
+        dlg().setTitle(tr("My QR code")).setView(box).setPositiveButton(tr("Close"), null).show()
+    }
+
+    private fun handleQr(text: String) {
+        val found = Regex("id=(\\d{8})").find(text)
+        val plain = text.trim()
+        val id: String? = if (found != null) found.groupValues[1] else if (plain.length == 8 && plain.all { it.isDigit() }) plain else null
+        if (id == null) {
+            toast("This is not a BT Chat QR code.")
+            return
+        }
+        addById(id)
+    }
+
+    private fun startQrScan() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 5)
+            return
+        }
+        openScanner()
+    }
+
+    private fun openScanner() {
+        if (scanView != null) return
+        qrDone = false
+        val root = FrameLayout(this)
+        root.setBackgroundColor(Color.BLACK)
+        root.isClickable = true
+        val sv = android.view.SurfaceView(this)
+        root.addView(sv, FrameLayout.LayoutParams(M, M))
+        val hint = label(tr("Point the camera at your friend's QR code"), 15f, Color.WHITE)
+        hint.gravity = Gravity.CENTER
+        hint.setPadding(dp(20), 0, dp(20), 0)
+        root.addView(hint, FrameLayout.LayoutParams(M, W, Gravity.BOTTOM).apply { bottomMargin = dp(100) })
+        val gal = btn("Pick QR image", btnBg, btnFg) {
+            closeScanner()
+            val it2 = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            it2.addCategory(Intent.CATEGORY_OPENABLE)
+            it2.type = "image/*"
+            startActivityForResult(it2, 32)
+        }
+        root.addView(gal, FrameLayout.LayoutParams(W, W, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(30) })
+        val x = IconBtn(this, 1)
+        x.setOnClickListener { closeScanner() }
+        root.addView(x, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(14), 0) })
+        frame.addView(root, FrameLayout.LayoutParams(M, M))
+        scanView = root
+        sv.holder.addCallback(object : android.view.SurfaceHolder.Callback {
+            override fun surfaceCreated(h: android.view.SurfaceHolder) {
+                startQrCamera(h)
+            }
+
+            override fun surfaceChanged(h: android.view.SurfaceHolder, f: Int, w: Int, hh: Int) {
+            }
+
+            override fun surfaceDestroyed(h: android.view.SurfaceHolder) {
+                stopQrCamera()
+            }
+        })
+    }
+
+    private fun startQrCamera(h: android.view.SurfaceHolder) {
+        try {
+            val c = android.hardware.Camera.open()
+            qrCam = c
+            val p = c.parameters
+            var best = p.supportedPreviewSizes[0]
+            for (s in p.supportedPreviewSizes) {
+                if (Math.abs(s.width - 1280) + Math.abs(s.height - 720) < Math.abs(best.width - 1280) + Math.abs(best.height - 720)) best = s
+            }
+            p.setPreviewSize(best.width, best.height)
+            if (p.supportedFocusModes.contains(android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+                p.focusMode = android.hardware.Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE
+            }
+            c.parameters = p
+            c.setDisplayOrientation(90)
+            c.setPreviewDisplay(h)
+            val w = best.width
+            val hh = best.height
+            c.setPreviewCallback { data, _ ->
+                if (!qrDecoding && !qrDone) {
+                    qrDecoding = true
+                    val copy = data.copyOf()
+                    Thread {
+                        try {
+                            decodeQrFrame(copy, w, hh)
+                        } finally {
+                            qrDecoding = false
+                        }
+                    }.start()
+                }
+            }
+            c.startPreview()
+        } catch (e: Exception) {
+            toast("Camera error: " + (e.message ?: ""))
+            closeScanner()
+        }
+    }
+
+    private fun decodeQrFrame(data: ByteArray, w: Int, h: Int) {
+        try {
+            val src = com.google.zxing.PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
+            val bmp = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(src))
+            val hints = mapOf<com.google.zxing.DecodeHintType, Any>(com.google.zxing.DecodeHintType.TRY_HARDER to true)
+            val res = com.google.zxing.qrcode.QRCodeReader().decode(bmp, hints)
+            val txt = res.text
+            runOnUiThread {
+                if (!qrDone) {
+                    qrDone = true
+                    closeScanner()
+                    handleQr(txt)
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun stopQrCamera() {
+        try {
+            qrCam?.setPreviewCallback(null)
+            qrCam?.stopPreview()
+            qrCam?.release()
+        } catch (e: Exception) {
+        }
+        qrCam = null
+    }
+
+    private fun closeScanner() {
+        val v = scanView ?: return
+        scanView = null
+        stopQrCamera()
+        frame.removeView(v)
+    }
+
+    private fun decodeQrImage(u: Uri) {
+        Thread {
+            var found: String? = null
+            try {
+                val o = BitmapFactory.Options()
+                o.inJustDecodeBounds = true
+                contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o) }
+                var s = 1
+                while (maxOf(o.outWidth, o.outHeight) / s > 1600) s *= 2
+                val o2 = BitmapFactory.Options()
+                o2.inSampleSize = s
+                val bmp = contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, o2) }
+                if (bmp != null) {
+                    val w = bmp.width
+                    val h = bmp.height
+                    val px = IntArray(w * h)
+                    bmp.getPixels(px, 0, w, 0, 0, w, h)
+                    val src = com.google.zxing.RGBLuminanceSource(w, h, px)
+                    val hints = mapOf<com.google.zxing.DecodeHintType, Any>(com.google.zxing.DecodeHintType.TRY_HARDER to true)
+                    val bins = listOf<com.google.zxing.Binarizer>(com.google.zxing.common.HybridBinarizer(src), com.google.zxing.common.GlobalHistogramBinarizer(src))
+                    for (bin in bins) {
+                        try {
+                            found = com.google.zxing.qrcode.QRCodeReader().decode(com.google.zxing.BinaryBitmap(bin), hints).text
+                            break
+                        } catch (e: Exception) {
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+            }
+            val t = found
+            runOnUiThread { if (t != null) handleQr(t) else toast("No QR code found in this image.") }
+        }.start()
+    }
+
     private fun addById(text: String) {
         val id = text.trim()
         if (id.length != 8 || id.any { !it.isDigit() }) {
@@ -4615,6 +4834,14 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "My QR code" to "میرا QR کوڈ",
+        "Scan QR code" to "QR کوڈ اسکین کریں",
+        "Pick QR image" to "QR والی تصویر چنیں",
+        "Point the camera at your friend's QR code" to "کیمرہ اپنے دوست کے QR کوڈ کی طرف کریں",
+        "Your friend scans this code in Add a phone, Scan QR code. Keep BT Chat open on both phones." to "آپ کا دوست اسے \"فون شامل کریں\" میں \"QR کوڈ اسکین کریں\" سے اسکین کرے۔ دونوں فونز پر BT Chat کھلا رکھیں۔",
+        "This is not a BT Chat QR code." to "یہ BT Chat کا QR کوڈ نہیں ہے۔",
+        "No QR code found in this image." to "اس تصویر میں QR کوڈ نہیں ملا۔",
+        "Camera permission is needed to scan." to "اسکین کے لیے کیمرے کی اجازت چاہیے۔",
         "React" to "ری ایکشن",
         "Remove reaction" to "ری ایکشن ہٹائیں",
         "Install tiny model (about 0.5 GB)" to "چھوٹا ترین ماڈل انسٹال (تقریباً 0.5 GB)",
