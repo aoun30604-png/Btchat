@@ -80,6 +80,7 @@ interface LinkEvents {
     fun onAnnounce(bytes: ByteArray)
     fun onText(id: Long, text: String, replyId: Long, replyText: String)
     fun onTyping()
+    fun onReact(id: Long, emoji: String)
     fun onPhoto(bytes: ByteArray)
     fun onStatus(id: Long, ts: Long, kind: Int, text: String)
     fun onAck(id: Long, status: Int)
@@ -259,6 +260,12 @@ class BtLink(
 
     fun sendTyping() {
         writer.execute { send(10, byteArrayOf(1)) }
+    }
+
+    fun sendReact(id: Long, emoji: String) {
+        val eb = emoji.toByteArray(Charsets.UTF_8)
+        val frame = ByteBuffer.allocate(8 + eb.size).putLong(id).put(eb).array()
+        writer.execute { send(16, frame) }
     }
 
     fun sendPhoto(bytes: ByteArray) {
@@ -495,6 +502,7 @@ class BtLink(
                         if (live) track?.write(d, 0, n)
                     }
                     10 -> ev.onTyping()
+                    16 -> if (n >= 8) ev.onReact(ByteBuffer.wrap(d).getLong(), String(d, 8, n - 8, Charsets.UTF_8))
                     11 -> if (n >= 18) {
                         val bb = ByteBuffer.wrap(d)
                         val id = bb.getLong()
@@ -696,7 +704,7 @@ class Status(
 
 class CallLog(val cid: Long, val peerId: String, val name: String, val dir: Int, val ts: Long, val dur: Long)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 6) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 7) {
     override fun onCreate(d: SQLiteDatabase) {
         d.execSQL(
             "CREATE TABLE contacts(peerId TEXT PRIMARY KEY, name TEXT, address TEXT, lastSeen INTEGER, " +
@@ -710,6 +718,40 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 6) {
         d.execSQL("CREATE TABLE calls(cid INTEGER PRIMARY KEY AUTOINCREMENT, peerId TEXT, name TEXT, dir INTEGER, ts INTEGER, dur INTEGER)")
         createStatusTables(d)
         createKb(d)
+        createReacts(d)
+    }
+
+    private fun createReacts(d: SQLiteDatabase) {
+        d.execSQL("CREATE TABLE IF NOT EXISTS reacts(msgId INTEGER, peerId TEXT, who INTEGER, emoji TEXT, PRIMARY KEY(msgId, peerId, who))")
+    }
+
+    fun setReact(msgId: Long, peer: String, who: Int, emoji: String) {
+        if (emoji.isEmpty()) {
+            writableDatabase.delete("reacts", "msgId=? AND peerId=? AND who=?", arrayOf(msgId.toString(), peer, who.toString()))
+        } else {
+            val v = ContentValues()
+            v.put("msgId", msgId)
+            v.put("peerId", peer)
+            v.put("who", who)
+            v.put("emoji", emoji)
+            writableDatabase.insertWithOnConflict("reacts", null, v, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun reactOf(msgId: Long, peer: String): String {
+        val sb = StringBuilder()
+        readableDatabase.rawQuery("SELECT emoji FROM reacts WHERE msgId=? AND peerId=? ORDER BY who", arrayOf(msgId.toString(), peer)).use { c ->
+            while (c.moveToNext()) sb.append(c.getString(0))
+        }
+        return sb.toString()
+    }
+
+    fun myReact(msgId: Long, peer: String): String {
+        var out = ""
+        readableDatabase.rawQuery("SELECT emoji FROM reacts WHERE msgId=? AND peerId=? AND who=0", arrayOf(msgId.toString(), peer)).use { c ->
+            if (c.moveToFirst()) out = c.getString(0) ?: ""
+        }
+        return out
     }
 
     private fun createKb(d: SQLiteDatabase) {
@@ -744,6 +786,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "btchat.db", null, 6) {
         }
         if (o < 6) {
             createKb(d)
+        }
+        if (o < 7) {
+            createReacts(d)
         }
     }
 
@@ -1090,6 +1135,10 @@ class LinkHandler : LinkEvents {
 
     override fun onTyping() {
         if (peerId.isNotEmpty()) Hub.onTyping(this)
+    }
+
+    override fun onReact(id: Long, emoji: String) {
+        if (peerId.isNotEmpty()) Hub.onReact(this, id, emoji)
     }
 
     override fun onPhoto(bytes: ByteArray) {
@@ -2452,6 +2501,18 @@ object Hub {
 
     fun onTyping(h: LinkHandler) {
         ui?.onTyping(h.peerId)
+    }
+
+    // ---- reactions ----
+    fun react(peer: String, id: Long, emoji: String) {
+        db.setReact(id, peer, 0, emoji)
+        links[peer]?.sendReact(id, emoji)
+        ui?.onMessagesChanged(peer)
+    }
+
+    fun onReact(h: LinkHandler, id: Long, emoji: String) {
+        db.setReact(id, h.peerId, 1, emoji)
+        ui?.onMessagesChanged(h.peerId)
     }
 
     // ---- profile photo ----

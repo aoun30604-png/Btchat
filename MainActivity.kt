@@ -2641,6 +2641,16 @@ class MainActivity : Activity(), UiListener {
             foot.gravity = Gravity.START
         }
         bubble.addView(foot, lp(M, W))
+        val rx = Hub.db.reactOf(m.id, m.peerId)
+        if (rx.isNotEmpty()) {
+            val chip = label(rx, 14f, fg)
+            chip.background = rounded(if (m.mine) tealDark else pageBg, 12)
+            chip.setPadding(dp(8), dp(1), dp(8), dp(1))
+            bubble.addView(chip, lp(W, W).apply {
+                topMargin = dp(3)
+                gravity = if (m.mine) Gravity.END else Gravity.START
+            })
+        }
         row.addView(bubble)
         return row
     }
@@ -2966,9 +2976,22 @@ class MainActivity : Activity(), UiListener {
         }
     }
 
+    private fun reactMenu(m: Msg) {
+        val emojis = arrayOf("\uD83D\uDC4D", "\u2764\uFE0F", "\uD83D\uDE02", "\uD83D\uDE2E", "\uD83D\uDE22", "\uD83D\uDE4F")
+        val mine = Hub.db.myReact(m.id, m.peerId)
+        val items = ArrayList<String>()
+        for (e in emojis) items.add(if (e == mine) e + "  \u2713" else e)
+        if (mine.isNotEmpty()) items.add(tr("Remove reaction"))
+        dlg().setTitle(tr("React")).setItems(items.toTypedArray()) { _, w ->
+            if (w < emojis.size) Hub.react(m.peerId, m.id, if (emojis[w] == mine) "" else emojis[w])
+            else Hub.react(m.peerId, m.id, "")
+        }.show()
+    }
+
     private fun msgMenu(m: Msg) {
         val keys = ArrayList<String>()
         keys.add("Reply")
+        if (m.peerId != Hub.AI_ID) keys.add("React")
         if (!m.isFile) keys.add("Copy")
         if (!m.isFile || m.progress >= 100) keys.add("Share / Email")
         if (m.isFile && m.progress >= 100) keys.add("Save to phone")
@@ -2986,6 +3009,7 @@ class MainActivity : Activity(), UiListener {
                         toast("Copied")
                     }
                     "Reply" -> setReply(m)
+                    "React" -> reactMenu(m)
                     "Translate" -> translateMsg(m)
                     "Forward" -> forwardMsg(m)
                     "Share / Email" -> shareMsg(m)
@@ -4591,6 +4615,8 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "React" to "ری ایکشن",
+        "Remove reaction" to "ری ایکشن ہٹائیں",
         "Install tiny model (about 0.5 GB)" to "چھوٹا ترین ماڈل انسٹال (تقریباً 0.5 GB)",
         "Install small model (about 1 GB)" to "چھوٹا ماڈل انسٹال (تقریباً 1 GB)",
         "Install picture library" to "تصویری لائبریری انسٹال کریں",
