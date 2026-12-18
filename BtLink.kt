@@ -1810,23 +1810,23 @@ object Hub {
                 ui?.onTyping(AI_ID)
                 val low = text.trim().lowercase()
                 val rm = RomanUrdu.normalize(low)
-                val ur = lang() == "ur" || low.any { it in '\u0600'..'\u06FF' } || rm != null
-                val qn = rm ?: low
-                Thread.sleep(500L + (text.length * 15L).coerceAtMost(900L))
+                val hasUrdu = text.any { it in '\u0600'..'\u06FF' }
+                val ur0 = rm != null || hasUrdu
+                Thread.sleep(300L)
                 val learn = Regex("^(learn|teach|سیکھو|یاد رکھو)\\s*[:：]\\s*(.+?)\\s*(=>|=|\\|)\\s*(.+)$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).find(text.trim())
                 if (learn != null) {
                     db.kbAdd(learn.groupValues[2].trim(), learn.groupValues[4].trim())
-                    aiText(if (ur) "سیکھ لیا! اب مجھے " + db.kbCount() + " چیزیں یاد ہیں جو آپ نے سکھائیں۔" else "Learned! I now remember " + db.kbCount() + " things you taught me.")
+                    aiText(if (ur0) "سیکھ لیا! اب مجھے " + db.kbCount() + " چیزیں یاد ہیں جو آپ نے سکھائیں۔" else "Learned! I now remember " + db.kbCount() + " things you taught me.")
                     return@Thread
                 }
                 val xt = Xlate.parse(text, low)
                 if (xt != null) {
                     if (xt.second.isBlank()) {
-                        aiText(if (ur) "اس طرح لکھیں: translate to urdu: Hello how are you\nیا: اردو ترجمہ: Good morning" else "Write it like this: translate to urdu: Hello how are you")
+                        aiText(if (ur0) "اس طرح لکھیں: translate to urdu: Hello how are you\nیا: اردو ترجمہ: Good morning" else "Write it like this: translate to urdu: Hello how are you")
                     } else {
                         Xlate.translate(xt.second, xt.first.code) { res, err ->
-                            if (res != null) aiText((if (ur) xt.first.ur else xt.first.en) + ":\n" + res)
-                            else aiText(if (ur) (when (err) {
+                            if (res != null) aiText((if (ur0) xt.first.ur else xt.first.en) + ":\n" + res)
+                            else aiText(if (ur0) (when (err) {
                                 "Network is unstable. I saved the language pack and will download and install it by myself when the network is back." -> "نیٹ ورک مستحکم نہیں۔ میں نے زبان کا پیک اپنی قطار میں رکھ لیا ہے اور نیٹ آتے ہی خود ڈاؤن لوڈ کر کے انسٹال کر لوں گا۔"
                                 "Could not detect the language of this text." -> "متن کی زبان پہچان نہیں سکا۔"
                                 "This language is not supported offline." -> "یہ زبان آف لائن سپورٹ نہیں۔"
@@ -1836,94 +1836,68 @@ object Hub {
                     }
                     return@Thread
                 }
-                val tokens = qn.split(Regex("[^a-z]+")).toSet()
 
-                if (Imagen.installed() && (Imagen.isTweak(low) || Imagen.isReq(low))) {
-                    val tweak = Imagen.isTweak(low)
-                    val crashed = Hub.flag("img_run", false)
-                    if (Imagen.busy) {
-                        aiText(if (ur) "پچھلی تصویر ابھی بن رہی ہے، تھوڑا انتظار کریں۔" else "The previous picture is still being created. Please wait.")
-                        return@Thread
-                    }
-                    Imagen.busy = true
-                    val crashNote = if (!crashed) "" else if (ur) "\n\u26A0\uFE0F پچھلی بار ایپ تصویر بناتے ہوئے بند ہو گئی تھی، شاید فون کی میموری کم ہے۔ میں دوبارہ کوشش کر رہا ہوں۔" else "\n\u26A0\uFE0F Last time the app closed while creating a picture, maybe the phone is low on memory. I am trying again."
-                    aiText((if (ur) "\u23F3 تصویر بن رہی ہے... فون کے حساب سے کئی منٹ لگ سکتے ہیں۔ ایپ کھلی رکھیں۔" else "\u23F3 Creating your picture... this can take a few minutes on a phone.") + Imagen.weakNote(ur) + crashNote)
-                    Imagen.buildPrompt(text) { phrase ->
-                        Thread {
-                            try {
-                                val core = Imagen.combine(phrase, tweak, low)
-                                Hub.setFlag("img_run", true)
-                                val bmp = Imagen.generate(core)
-                                Hub.setFlag("img_run", false)
-                                if (bmp != null) {
-                                    Imagen.lastPrompt = core
-                                    val stamped = Imagen.stamp(bmp)
-                                    bmp.recycle()
-                                    aiImage(stamped)
-                                    aiText(if (ur) "\u2705 تصویر تیار! محفوظ کرنے کے لیے نیچے \uD83D\uDCBE بٹن دبائیں، یا تصویر کو دبائے رکھ کر \"فون میں محفوظ کریں\" چنیں۔\nتبدیلی کے لیے لکھیں: make it night، isme ek kashti add karo" else "\u2705 Done! To save it, tap the \uD83D\uDCBE button below, or press and hold the picture and choose \"Save to phone\".\nTo change it, write: make it night, add a boat")
-                                } else aiText(if (ur) "تصویر نہیں بن سکی۔" else "Could not create the picture.")
-                            } catch (t: Throwable) {
-                                Hub.setFlag("img_run", false)
-                                val noEngine = (t.message ?: "").contains("no image engine")
-                                aiText(if (noEngine) (if (ur) "اس ورژن میں تصویر بنانے کا انجن شامل نہیں۔ Releases کے صفحے سے app-engine.apk انسٹال کریں۔" else "This version of the app does not include the picture engine. Install app-engine.apk from the Releases page.")
-                                else if (ur) "تصویر بناتے ہوئے خرابی آئی: " + (t.message ?: "") else "Something went wrong while creating the picture: " + (t.message ?: ""))
-                            } finally {
-                                Imagen.busy = false
-                            }
-                        }.start()
-                    }
-                    return@Thread
-                }
-
-                if (ImageGen.isModify(low)) {
-                    if (ImageGen.modify(low)) {
-                        val sc = ImageGen.last
-                        if (sc != null) {
-                            aiText(if (ur) "ٹھیک ہے، تبدیل کر دیا:" else "Done, I changed it:")
-                            aiImage(ImageGen.draw(sc))
-                            aiText(ImageGen.describe(sc, ur))
-                        }
+                // understand which language the person is writing in, and answer in the same language
+                var userLang = "en"
+                var q = text
+                var engUr = false
+                if (rm != null) {
+                    userLang = "ur"
+                    q = rm
+                    engUr = true
+                } else if (hasUrdu) {
+                    val d = AiLang.detect(text, "ur")
+                    if (d == "ur" || d == "und") {
+                        userLang = "ur"
+                        engUr = true
                     } else {
-                        aiText(if (ur) "مجھے سمجھ نہیں آئی کہ کیا بدلنا ہے۔ مثلاً: make it night، add a boat، remove the house۔" else "I did not understand what to change. For example: make it night, add a boat, remove the house.")
+                        userLang = d
+                        val t = AiLang.toEnglish(text, d)
+                        if (t != null) q = t
                     }
-                    return@Thread
+                } else if (text.trim().length >= 12) {
+                    val d = AiLang.detect(text, "en")
+                    if (d != "en" && d != "und") {
+                        val t = AiLang.toEnglish(text, d)
+                        if (t != null) {
+                            userLang = d
+                            q = t
+                        }
+                    }
                 }
-                if (ImageGen.isDescribe(low)) {
-                    val sc = ImageGen.last
-                    if (sc != null) {
-                        aiText(ImageGen.describe(sc, ur))
-                        return@Thread
-                    }
-                }
-                if (ImageGen.isRequest(low)) {
-                    val before = ImageGen.last
-                    val bmp = ImageGen.render(text)
-                    if (bmp != null) {
-                        aiImage(bmp)
-                        val sc = ImageGen.last
-                        if (sc != null && sc !== before) aiText(ImageGen.describe(sc, ur))
-                        return@Thread
-                    }
-                    val th = Things.find(low)
-                    if (th != null) {
-                        lastThing = th
-                        aiImage(Things.card(th))
-                        aiText(Things.answer(th, "", ur))
-                        return@Thread
-                    }
-                    aiText(FsaAi.drawHelp(ur))
-                    return@Thread
-                }
-                var ans = FsaAi.tryAnswer(if (rm != null) rm else text, if (rm != null) "ur" else lang(), app) { kbBest(it) }
+                val ql = q.lowercase()
+                val tokens = ql.split(Regex("[^a-z]+")).toSet()
+                var ansUr = engUr
+                var ans: String? = FsaAi.tryAnswer(q, if (engUr) "ur" else "en", app) { kbBest(it) }
+                if (ans == null) ans = Kb2.answer(ql, q, engUr)
                 if (ans == null) {
-                    var th = Things.find(qn)
-                    if (th == null && (tokens.contains("it") || tokens.contains("this") || tokens.contains("that") || tokens.contains("its") || low.contains("اس") || low.contains("یہ"))) th = lastThing
+                    var th = Things.find(ql)
+                    if (th == null && (tokens.contains("it") || tokens.contains("this") || tokens.contains("that") || tokens.contains("its") || ql.contains("اس") || ql.contains("یہ"))) th = lastThing
                     if (th != null) {
                         lastThing = th
-                        ans = Things.answer(th, qn + " " + low, ur)
+                        ans = Things.answer(th, ql, engUr)
                     }
                 }
-                aiText(ans ?: FsaAi.fallback(ur))
+                if (ans == null) {
+                    val wl = if (hasUrdu && userLang == "ur") "ur" else "en"
+                    val w = Wiki.answer(q, wl)
+                    if (w != null) {
+                        ans = w
+                        ansUr = wl == "ur"
+                        try {
+                            db.kbAdd(Wiki.topic(q), w)
+                        } catch (e: Exception) {
+                        }
+                    }
+                }
+                var out = ans ?: FsaAi.fallback(engUr)
+                if (ans == null) ansUr = engUr
+                if (!ansUr && userLang != "en") {
+                    val tr = AiLang.fromEnglish(out, userLang)
+                    if (tr != null) out = tr
+                    else out = out + (if (userLang == "ur") "\n\n(اردو جواب کے لیے 📚 لائبریریز میں اردو کا پیک انسٹال کریں)" else "\n\n(Install this language in 📚 Libraries to get answers in your language.)")
+                }
+                aiText(out)
             } catch (_: Exception) {
             }
         }.start()
@@ -2925,390 +2899,6 @@ object Hub {
 }
 
 
-// ======================= FSA AI picture maker (draws simple scenes instantly on the phone) =======================
-
-object ImageGen {
-    private val rnd = java.util.Random()
-    private val triggers = listOf(
-        "draw", "image", "picture", "generate", "banao", "bana do", "bana de", "photo of", "pic of", "design",
-        "poster", "wallpaper", "تصویر", "ڈرا", "بنا", "پوسٹر", "نقشہ"
-    )
-
-    fun isRequest(low: String): Boolean = triggers.any { low.contains(it) }
-
-    private fun has(low: String, vararg k: String): Boolean = k.any { low.contains(it) }
-
-    class Scene(
-        var night: Boolean, var sunset: Boolean, var sea: Boolean, var mount: Boolean, var forest: Boolean,
-        var house: Boolean, var flower: Boolean, var boat: Boolean, var generic: Boolean, var abstract: Boolean
-    )
-
-    @Volatile var last: Scene? = null
-
-    fun sceneFrom(low: String): Scene? {
-        val s = Scene(
-            has(low, "night", "moon", "stars", "رات", "چاند", "ستارے"),
-            has(low, "sunset", "sunrise", "dawn", "evening", "شام", "غروب", "طلوع"),
-            has(low, "sea", "ocean", "beach", "wave", "river", "سمندر", "ساحل", "دریا"),
-            has(low, "mountain", "hill", "valley", "پہاڑ"),
-            has(low, "forest", "tree", "jungle", "درخت", "جنگل"),
-            has(low, "house", "home", "گھر", "مکان"),
-            has(low, "flower", "rose", "پھول", "گلاب"),
-            has(low, "boat", "ship", "کشتی"),
-            has(low, "landscape", "nature", "scene", "sky", "منظر", "آسمان", "قدرتی"),
-            has(low, "pattern", "abstract", "gradient", "background", "wallpaper", "رنگ")
-        )
-        return if (s.night || s.sunset || s.sea || s.mount || s.forest || s.house || s.flower || s.boat || s.generic || s.abstract) s else null
-    }
-
-    fun isModify(low: String): Boolean = last != null && !has(low, "draw", "ڈرا") &&
-        has(low, "make it", "change", "add ", "remove", "without", "turn it", "put ", "اسے", "بدل", "ہٹا", "شامل", "لگا", "نکال")
-
-    fun describe(sc: Scene, ur: Boolean): String {
-        val parts = ArrayList<String>()
-        if (ur) {
-            parts.add(if (sc.night) "چاند اور ستاروں والا رات کا آسمان" else if (sc.sunset) "غروبِ آفتاب کا آسمان" else "نیلا آسمان، سورج اور بادل")
-            parts.add(if (sc.sea) "لہروں والا سمندر" else "پہاڑ اور ہری زمین")
-            if (sc.forest) parts.add("درخت")
-            if (sc.house) parts.add("ایک گھر")
-            if (sc.flower) parts.add("ایک پھول")
-            if (sc.boat) parts.add("ایک کشتی")
-            return "اس تصویر میں ہے: " + parts.joinToString("، ") + "۔"
-        }
-        parts.add(if (sc.night) "a night sky with the moon and stars" else if (sc.sunset) "a sunset sky" else "a blue sky with the sun and clouds")
-        parts.add(if (sc.sea) "the sea with waves" else "mountains and green land")
-        if (sc.forest) parts.add("trees")
-        if (sc.house) parts.add("a house")
-        if (sc.flower) parts.add("a flower")
-        if (sc.boat) parts.add("a boat")
-        return "This picture shows " + parts.joinToString(", ") + "."
-    }
-
-    fun isDescribe(low: String): Boolean = last != null &&
-        has(low, "what is in", "what's in", "whats in", "describe", "what do you see", "اس میں کیا", "تصویر میں کیا", "کیا بنا")
-
-    /** Changes the last picture according to the message. Returns false when nothing could be changed. */
-    fun modify(low: String): Boolean {
-        val sc = last ?: return false
-        val before = describe(sc, false)
-        val remove = has(low, "remove", "without", "delete", "ہٹا", "نکال")
-        if (has(low, "night", "رات")) {
-            sc.night = true
-            sc.sunset = false
-        }
-        if ((has(low, "daytime", "day time", "day", "دن")) && !has(low, "today")) {
-            sc.night = false
-            sc.sunset = false
-        }
-        if (has(low, "sunset", "sunrise", "غروب")) {
-            sc.sunset = true
-            sc.night = false
-        }
-        if (has(low, "sea", "ocean", "beach", "سمندر", "ساحل")) sc.sea = !remove
-        if (has(low, "mountain", "hill", "پہاڑ")) sc.mount = !remove
-        if (has(low, "tree", "forest", "درخت", "جنگل")) sc.forest = !remove
-        if (has(low, "house", "home", "گھر")) sc.house = !remove
-        if (has(low, "flower", "rose", "پھول")) sc.flower = !remove
-        if (has(low, "boat", "ship", "کشتی")) {
-            sc.boat = !remove
-            if (!remove) sc.sea = true
-        }
-        return describe(sc, false) != before
-    }
-
-    private fun star(c: Canvas, p: Paint, cx: Float, cy: Float, r: Float, rot: Float) {
-        val path = Path()
-        for (i in 0 until 10) {
-            val rad = if (i % 2 == 0) r else r * 0.4f
-            val a = Math.toRadians((-90 + i * 36 + rot).toDouble())
-            val x = cx + (rad * Math.cos(a)).toFloat()
-            val y = cy + (rad * Math.sin(a)).toFloat()
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        path.close()
-        c.drawPath(path, p)
-    }
-
-    private fun flag(w: Int, h: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.color = Color.parseColor("#E5E7EB")
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-        val fw = w * 0.92f
-        val fh = fw * 2f / 3f
-        val left = (w - fw) / 2f
-        val top = (h - fh) / 2f
-        p.color = Color.parseColor("#01411C")
-        c.drawRect(left, top, left + fw, top + fh, p)
-        p.color = Color.WHITE
-        c.drawRect(left, top, left + fw / 4f, top + fh, p)
-        val cx = left + fw * 0.625f
-        val cy = top + fh / 2f
-        val r = fh * 0.3f
-        val outer = Path()
-        outer.addCircle(cx, cy, r, Path.Direction.CW)
-        val inner = Path()
-        inner.addCircle(cx + r * 0.3f, cy - r * 0.1f, r * 0.8f, Path.Direction.CW)
-        outer.op(inner, Path.Op.DIFFERENCE)
-        c.drawPath(outer, p)
-        star(c, p, cx + r * 0.55f, cy - r * 0.45f, r * 0.34f, 18f)
-        return bmp
-    }
-
-    private fun poster(text: String, w: Int, h: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val palette = arrayOf(
-            intArrayOf(Color.parseColor("#0F766E"), Color.parseColor("#134E4A")),
-            intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#1E1B4B")),
-            intArrayOf(Color.parseColor("#F97316"), Color.parseColor("#9A3412")),
-            intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1E3A8A")),
-            intArrayOf(Color.parseColor("#DB2777"), Color.parseColor("#831843"))
-        )
-        val pal = palette[(text.hashCode() and 0x7fffffff) % palette.size]
-        p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), pal, null, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-        p.shader = null
-        p.color = Color.argb(35, 255, 255, 255)
-        for (i in 0 until 7) c.drawCircle(rnd.nextFloat() * w, rnd.nextFloat() * h, 60f + rnd.nextFloat() * 160f, p)
-        val tp = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
-        tp.color = Color.WHITE
-        tp.typeface = Typeface.DEFAULT_BOLD
-        tp.textSize = if (text.length < 22) 110f else if (text.length < 45) 84f else 62f
-        val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, tp, w - 160)
-            .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).build()
-        c.save()
-        c.translate(80f, (h - layout.height) / 2f)
-        layout.draw(c)
-        c.restore()
-        p.color = Color.argb(150, 255, 255, 255)
-        p.textSize = 28f
-        p.textAlign = Paint.Align.RIGHT
-        c.drawText("FSA AI", w - 40f, h - 40f, p)
-        return bmp
-    }
-
-    /** Returns a picture for simple requests, or null when the request is not something it can draw. */
-    fun render(text: String): Bitmap? {
-        val low = text.lowercase()
-        val w = 1024
-        val h = 1024
-        if (has(low, "pakistan flag", "flag of pakistan", "پاکستان کا جھنڈا", "پاکستانی جھنڈا", "پرچم")) return flag(w, h)
-        val quoted = Regex("[\"\u201C\u201D]([^\"\u201C\u201D]{1,90})[\"\u201C\u201D]").find(text)
-        if (quoted != null) return poster(quoted.groupValues[1], w, h)
-
-        val sc = sceneFrom(low) ?: return null
-        last = sc
-        return draw(sc)
-    }
-
-    fun draw(sc: Scene): Bitmap {
-        val w = 1024
-        val h = 1024
-        val night = sc.night
-        val sunset = sc.sunset
-        val sea = sc.sea
-        val mount = sc.mount
-        val forest = sc.forest
-        val house = sc.house
-        val flower = sc.flower
-        val boat = sc.boat
-        val abstract = sc.abstract
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val W = w.toFloat()
-        val H = h.toFloat()
-
-        if (abstract && !(night || sunset || sea || mount || forest || house || flower || boat)) {
-            val cols = intArrayOf(
-                Color.parseColor("#0F766E"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"), Color.parseColor("#F97316")
-            )
-            p.shader = LinearGradient(0f, 0f, W, H, cols, null, Shader.TileMode.CLAMP)
-            c.drawRect(0f, 0f, W, H, p)
-            p.shader = null
-            for (i in 0 until 14) {
-                p.color = Color.argb(30 + rnd.nextInt(50), 255, 255, 255)
-                c.drawCircle(rnd.nextFloat() * W, rnd.nextFloat() * H, 40f + rnd.nextFloat() * 220f, p)
-            }
-            return bmp
-        }
-
-        val horizon = H * 0.62f
-        val skyCols = if (night) intArrayOf(Color.parseColor("#050816"), Color.parseColor("#1E3A8A"), Color.parseColor("#312E81"))
-        else if (sunset) intArrayOf(Color.parseColor("#3B1D6E"), Color.parseColor("#F97316"), Color.parseColor("#FDE68A"))
-        else intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#60A5FA"), Color.parseColor("#DBEAFE"))
-        p.shader = LinearGradient(0f, 0f, 0f, horizon, skyCols, null, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, W, horizon, p)
-        p.shader = null
-
-        if (night) {
-            p.color = Color.WHITE
-            for (i in 0 until 90) {
-                p.alpha = 90 + rnd.nextInt(160)
-                c.drawCircle(rnd.nextFloat() * W, rnd.nextFloat() * horizon * 0.9f, 1f + rnd.nextFloat() * 2.6f, p)
-            }
-            p.alpha = 255
-            p.shader = RadialGradient(W * 0.75f, H * 0.18f, H * 0.2f,
-                intArrayOf(Color.argb(120, 254, 243, 199), Color.argb(0, 254, 243, 199)), null, Shader.TileMode.CLAMP)
-            c.drawCircle(W * 0.75f, H * 0.18f, H * 0.2f, p)
-            p.shader = null
-            p.color = Color.parseColor("#FEF3C7")
-            c.drawCircle(W * 0.75f, H * 0.18f, H * 0.07f, p)
-        } else {
-            val sx = if (sunset) W * 0.5f else W * 0.8f
-            val sy = if (sunset) horizon - H * 0.02f else H * 0.15f
-            p.shader = RadialGradient(sx, sy, H * 0.28f,
-                intArrayOf(Color.argb(150, 253, 224, 71), Color.argb(0, 253, 224, 71)), null, Shader.TileMode.CLAMP)
-            c.drawCircle(sx, sy, H * 0.28f, p)
-            p.shader = null
-            p.color = if (sunset) Color.parseColor("#FDBA74") else Color.parseColor("#FDE047")
-            c.drawCircle(sx, sy, H * (if (sunset) 0.1f else 0.07f), p)
-            p.color = Color.argb(200, 255, 255, 255)
-            for (k in 0 until 3) {
-                val cx = W * (0.15f + 0.3f * k) + rnd.nextFloat() * 60f
-                val cy = H * (0.12f + 0.08f * k)
-                c.drawOval(RectF(cx - 110f, cy - 34f, cx + 110f, cy + 34f), p)
-                c.drawOval(RectF(cx - 60f, cy - 58f, cx + 60f, cy + 10f), p)
-            }
-        }
-
-        if (sea) {
-            p.shader = LinearGradient(0f, horizon, 0f, H,
-                intArrayOf(if (night) Color.parseColor("#0B1F4D") else Color.parseColor("#0EA5E9"),
-                    if (night) Color.parseColor("#020617") else Color.parseColor("#0C4A6E")), null, Shader.TileMode.CLAMP)
-            c.drawRect(0f, horizon, W, H, p)
-            p.shader = null
-            p.style = Paint.Style.STROKE
-            p.strokeWidth = 4f
-            p.color = Color.argb(110, 255, 255, 255)
-            for (row in 0 until 8) {
-                val y = horizon + 40f + row * ((H - horizon - 50f) / 8f)
-                var x = -40f + rnd.nextFloat() * 60f
-                while (x < W) {
-                    c.drawArc(RectF(x, y, x + 90f, y + 26f), 200f, 140f, false, p)
-                    x += 130f
-                }
-            }
-            p.style = Paint.Style.FILL
-            if (boat) {
-                val bx = W * 0.45f
-                val by = horizon + H * 0.12f
-                p.color = Color.parseColor("#7C2D12")
-                val hull = Path()
-                hull.moveTo(bx - 130f, by)
-                hull.lineTo(bx + 130f, by)
-                hull.lineTo(bx + 90f, by + 46f)
-                hull.lineTo(bx - 90f, by + 46f)
-                hull.close()
-                c.drawPath(hull, p)
-                p.color = Color.parseColor("#F8FAFC")
-                val sail = Path()
-                sail.moveTo(bx, by - 190f)
-                sail.lineTo(bx + 110f, by - 10f)
-                sail.lineTo(bx, by - 10f)
-                sail.close()
-                c.drawPath(sail, p)
-                p.color = Color.parseColor("#78350F")
-                c.drawRect(bx - 4f, by - 200f, bx + 4f, by, p)
-            }
-        } else {
-            val far = if (night) Color.parseColor("#1E1B4B") else if (sunset) Color.parseColor("#6D28D9") else Color.parseColor("#7C93B3")
-            val near = if (night) Color.parseColor("#0F172A") else if (sunset) Color.parseColor("#7C2D12") else Color.parseColor("#475569")
-            for (layer in 0 until 2) {
-                val base = horizon + 6f
-                val peak = H * (if (layer == 0) 0.3f else 0.2f)
-                val path = Path()
-                path.moveTo(0f, base)
-                val n = 5 + layer
-                val step = W / n
-                var x = 0f
-                for (i in 0 until n) {
-                    path.lineTo(x + step * (0.3f + rnd.nextFloat() * 0.4f), base - peak * (0.55f + rnd.nextFloat() * 0.45f))
-                    x += step
-                    path.lineTo(x, base - peak * 0.08f * rnd.nextFloat())
-                }
-                path.lineTo(W, base)
-                path.close()
-                p.color = if (layer == 0) far else near
-                c.drawPath(path, p)
-            }
-            p.shader = LinearGradient(0f, horizon, 0f, H,
-                intArrayOf(if (night) Color.parseColor("#14532D") else Color.parseColor("#22C55E"),
-                    if (night) Color.parseColor("#052E16") else Color.parseColor("#14532D")), null, Shader.TileMode.CLAMP)
-            c.drawRect(0f, horizon, W, H, p)
-            p.shader = null
-        }
-
-        fun tree(x: Float, base: Float, s: Float) {
-            p.color = Color.parseColor("#78350F")
-            c.drawRect(x - s * 0.06f, base - s * 0.5f, x + s * 0.06f, base, p)
-            p.color = if (night) Color.parseColor("#14532D") else Color.parseColor("#15803D")
-            c.drawCircle(x, base - s * 0.7f, s * 0.34f, p)
-            c.drawCircle(x - s * 0.22f, base - s * 0.5f, s * 0.24f, p)
-            c.drawCircle(x + s * 0.22f, base - s * 0.5f, s * 0.24f, p)
-        }
-        if (forest || (!sea && !house && !flower && !boat && !abstract)) {
-            val n = if (forest) 7 else 3
-            for (i in 0 until n) tree(W * (0.08f + 0.84f * i / n.coerceAtLeast(1)) + rnd.nextFloat() * 30f,
-                horizon + H * (0.14f + 0.2f * rnd.nextFloat()), 190f + rnd.nextFloat() * 120f)
-        }
-        if (house) {
-            val hx = W * 0.5f
-            val hy = horizon + H * 0.2f
-            p.color = if (night) Color.parseColor("#78716C") else Color.parseColor("#F5E6C8")
-            c.drawRect(hx - 170f, hy - 150f, hx + 170f, hy, p)
-            p.color = Color.parseColor("#B91C1C")
-            val roof = Path()
-            roof.moveTo(hx - 210f, hy - 150f)
-            roof.lineTo(hx, hy - 290f)
-            roof.lineTo(hx + 210f, hy - 150f)
-            roof.close()
-            c.drawPath(roof, p)
-            p.color = Color.parseColor("#78350F")
-            c.drawRect(hx - 28f, hy - 90f, hx + 28f, hy, p)
-            p.color = if (night) Color.parseColor("#FDE047") else Color.parseColor("#93C5FD")
-            c.drawRect(hx - 130f, hy - 110f, hx - 70f, hy - 60f, p)
-            c.drawRect(hx + 70f, hy - 110f, hx + 130f, hy - 60f, p)
-        }
-        if (flower) {
-            val fx = W * (if (house) 0.2f else 0.5f)
-            val fy = H * 0.9f
-            p.color = Color.parseColor("#15803D")
-            c.drawRect(fx - 7f, fy - 330f, fx + 7f, fy, p)
-            c.drawOval(RectF(fx, fy - 170f, fx + 120f, fy - 120f), p)
-            p.color = Color.parseColor("#F43F5E")
-            for (i in 0 until 8) {
-                val a = Math.toRadians(i * 45.0)
-                c.drawCircle(fx + (Math.cos(a) * 60).toFloat(), fy - 360f + (Math.sin(a) * 60).toFloat(), 42f, p)
-            }
-            p.color = Color.parseColor("#FACC15")
-            c.drawCircle(fx, fy - 360f, 36f, p)
-        }
-        if (!night) {
-            p.style = Paint.Style.STROKE
-            p.strokeWidth = 5f
-            p.color = Color.parseColor("#1F2937")
-            for (k in 0 until 3) {
-                val bx = W * (0.25f + 0.1f * k)
-                val by = H * (0.3f + 0.04f * (k % 2))
-                val bird = Path()
-                bird.moveTo(bx - 26f, by)
-                bird.quadTo(bx - 12f, by - 18f, bx, by)
-                bird.quadTo(bx + 12f, by - 18f, bx + 26f, by)
-                c.drawPath(bird, p)
-            }
-            p.style = Paint.Style.FILL
-        }
-        p.color = Color.argb(150, 255, 255, 255)
-        p.textSize = 28f
-        p.textAlign = Paint.Align.RIGHT
-        c.drawText("FSA AI", W - 36f, H - 36f, p)
-        return bmp
-    }
-}
 
 // ======================= FSA AI library of things (facts + picture cards) =======================
 
@@ -3796,11 +3386,6 @@ object Xlate {
 
     fun retryQueue() {
         if (!online()) return
-        val qp = Imagen.queuedPack()
-        if (qp != null && !Imagen.downloading && !Imagen.importing && !Imagen.installed()) {
-            val u = Hub.lang() == "ur"
-            Imagen.downloadPack(qp) { ok, err -> Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err)) }
-        }
         for (l in langs) {
             if (l.code != "en" && queued(l.code) && !installing.contains(l.code)) {
                 val ur = Hub.lang() == "ur"
@@ -3857,249 +3442,300 @@ object Xlate {
     }
 }
 
-// ======================= Offline realistic pictures (MediaPipe Image Generator, imported model) =======================
 
-object Imagen {
-    @Volatile var lastPrompt: String? = null
-    @Volatile var busy = false
-    @Volatile var importing = false
-    @Volatile var downloading = false
-    const val MODEL_URL = "https://huggingface.co/cuesetac/sd15-mediapipe/resolve/main/sd15-mediapipe.zip"
-    @Volatile var progress = 0
-    @Volatile var onProgress: (() -> Unit)? = null
-    @Volatile private var gen: Any? = null
+// ======================= Understanding many languages =======================
 
-    private fun root(): java.io.File = java.io.File(Hub.app.filesDir, "imagegen")
-
-    fun modelDir(): java.io.File? {
-        val r = root()
-        if (!r.exists()) return null
-        var best: java.io.File? = null
-        var bc = 0
-        r.walkTopDown().filter { it.isDirectory }.forEach { d ->
-            val c = d.listFiles { f -> f.isFile }?.size ?: 0
-            if (c > bc) {
-                best = d
-                bc = c
-            }
-        }
-        val b = best ?: return null
-        val size = b.listFiles { f -> f.isFile }?.sumOf { it.length() } ?: 0L
-        return if (bc >= 3 && size > 300L * 1024 * 1024) b else null
-    }
-
-    fun installed(): Boolean = smallInstalled() || modelDir() != null
-
-    fun sizeMb(): Long =
-        if (smallInstalled()) smallRoot().walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1048576
-        else (modelDir()?.listFiles { f -> f.isFile }?.sumOf { it.length() } ?: 0L) / 1048576
-
-    fun ramMb(): Long {
-        val am = Hub.app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        val mi = android.app.ActivityManager.MemoryInfo()
-        am.getMemoryInfo(mi)
-        return mi.totalMem / 1048576
-    }
-
-    /** Never refuses: only a warning for phones with little memory. */
-    fun weakNote(ur: Boolean): String {
-        val ram = ramMb()
-        if (ram >= 5000) return ""
-        return if (ur) "\n\u26A0\uFE0F اس فون میں تقریباً " + (ram / 1024) + " GB RAM ہے، تصویر بہت سست بن سکتی ہے۔ میں پھر بھی کوشش کر رہا ہوں۔"
-        else "\n\u26A0\uFE0F This phone has about " + (ram / 1024) + " GB RAM, so the picture may be slow. I am trying anyway."
-    }
-
-
-    fun queuedInstall(): Boolean = queuedPack() != null
-
-    fun doneMsg(ur: Boolean): String =
-        if (ur) "\u2705 فوٹو جیسی تصاویر کی لائبریری انسٹال ہو گئی۔ اب لکھیں: sher ki tasveer banao، یا: draw a mountain lake at sunset"
-        else "\u2705 The realistic picture library is installed. Now write: draw a lion in the forest, or in Roman Urdu: sher ki tasveer banao"
-
-    fun waitMsg(ur: Boolean): String =
-        if (ur) "نیٹ ورک مستحکم نہیں، ڈاؤن لوڈ رک گیا۔ جو حصہ آ چکا ہے وہ محفوظ ہے، نیٹ آتے ہی میں وہیں سے خود جاری کر دوں گا۔"
-        else "The network is unstable and the download stopped. What is already downloaded is saved, and I will continue from there by myself when the network is back."
-
-    fun failMsg(ur: Boolean, err: String?): String =
-        if (ur) "تصویری لائبریری انسٹال نہیں ہو سکی: " + (err ?: "") else "The picture library could not be installed: " + (err ?: "")
-
-    /** Downloads the converted model from inside the app (resumes after a lost connection), then installs it. */
-    fun download(done: (Boolean, String?) -> Unit) {
-        if (importing || downloading) return
-        val f = java.io.File(Hub.app.filesDir, "imagegen_dl.zip")
-        if (!f.exists() && Hub.app.filesDir.usableSpace < 4300L * 1024 * 1024) {
-            done(false, "Not enough free storage. About 4.5 GB is needed while installing.")
-            return
-        }
-        downloading = true
-        progress = 0
-        Thread {
-            var ok = false
-            var err: String? = null
-            var retryLater = false
-            try {
-                val have = if (f.exists()) f.length() else 0L
-                val conn = java.net.URL(MODEL_URL).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 20000
-                conn.readTimeout = 30000
-                conn.instanceFollowRedirects = true
-                conn.setRequestProperty("Accept-Encoding", "identity")
-                conn.setRequestProperty("User-Agent", "BtChat/1.0")
-                if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-")
-                conn.connect()
-                val code = conn.responseCode
-                if (code == 416) {
-                    ok = true
-                } else if (code == 200 || code == 206) {
-                    val append = code == 206
-                    val len = conn.contentLengthLong
-                    val total = if (len <= 0) -1L else if (append) have + len else len
-                    var got = if (append) have else 0L
-                    val input = conn.inputStream
-                    java.io.FileOutputStream(f, append).use { fo ->
-                        val buf = ByteArray(1 shl 16)
-                        var lastP = -1
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            fo.write(buf, 0, n)
-                            got += n
-                            if (total > 0) {
-                                val p = (got * 100 / total).toInt()
-                                if (p != lastP) {
-                                    lastP = p
-                                    progress = p
-                                    onProgress?.invoke()
-                                }
-                            }
-                        }
-                    }
-                    input.close()
-                    if (total > 0 && got < total) throw java.io.IOException("Connection lost")
-                    ok = true
-                } else {
-                    err = "Server answered " + code
-                }
-            } catch (t: Throwable) {
-                err = t.message ?: "Download failed"
-                retryLater = true
-            }
-            downloading = false
-            if (!ok) {
-                if (retryLater) Hub.setFlag("xq_img", true)
-                done(false, err)
-                onProgress?.invoke()
-            } else {
-                Hub.setFlag("xq_img", false)
-                importZip(android.net.Uri.fromFile(f)) { ok2, err2 ->
-                    if (ok2) f.delete()
-                    done(ok2, err2)
-                }
-            }
-        }.start()
-    }
-
-    fun remove() {
+object AiLang {
+    /** Language code of the text (ur, ar, hi, fr, ...), or def when it cannot tell. */
+    fun detect(text: String, def: String): String {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val out = arrayOf(def)
         try {
-            val g = gen
-            if (g != null) g.javaClass.getMethod("close").invoke(g)
+            val opts = com.google.mlkit.nl.languageid.LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.7f).build()
+            com.google.mlkit.nl.languageid.LanguageIdentification.getClient(opts).identifyLanguage(text)
+                .addOnSuccessListener { c ->
+                    if (c != "und") out[0] = c
+                    latch.countDown()
+                }
+                .addOnFailureListener { latch.countDown() }
         } catch (e: Throwable) {
+            return def
         }
-        gen = null
-        root().deleteRecursively()
-        for (p in packs) packRoot(p).deleteRecursively()
-        lastPrompt = null
+        latch.await(4, java.util.concurrent.TimeUnit.SECONDS)
+        return out[0]
     }
 
-    fun importZip(uri: android.net.Uri, done: (Boolean, String?) -> Unit) {
-        if (importing) return
-        importing = true
-        progress = 0
-        Thread {
-            var ok = false
-            var err: String? = null
-            try {
-                val cr = Hub.app.contentResolver
-                var total = 0L
-                cr.query(uri, null, null, null, null)?.use { c ->
-                    val i = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
-                    if (i >= 0 && c.moveToFirst()) total = c.getLong(i)
-                }
-                if (total == 0L && uri.scheme == "file") total = java.io.File(uri.path ?: "").length()
-                remove()
-                val r = root()
-                r.mkdirs()
-                if (total > 0 && r.usableSpace < total + 200L * 1024 * 1024) {
-                    err = "Not enough free storage (need about " + (total / 1048576) + " MB)."
-                } else {
-                    var got = 0L
-                    val raw = cr.openInputStream(uri) ?: throw java.io.IOException("Cannot open the file")
-                    val counting = object : java.io.FilterInputStream(raw) {
-                        override fun read(): Int {
-                            val b = super.read()
-                            if (b >= 0) got++
-                            return b
-                        }
-
-                        override fun read(b: ByteArray, off: Int, len: Int): Int {
-                            val n = super.read(b, off, len)
-                            if (n > 0) got += n
-                            return n
-                        }
-                    }
-                    val zin = java.util.zip.ZipInputStream(java.io.BufferedInputStream(counting, 1 shl 16))
-                    val rootPath = r.canonicalPath + java.io.File.separator
-                    val buf = ByteArray(1 shl 16)
-                    var files = 0
-                    var lastP = -1
-                    var e = zin.nextEntry
-                    while (e != null) {
-                        if (!e.isDirectory) {
-                            val out = java.io.File(r, e.name)
-                            if (!out.canonicalPath.startsWith(rootPath)) throw SecurityException("Bad path in zip")
-                            out.parentFile?.mkdirs()
-                            java.io.FileOutputStream(out).use { fo ->
-                                while (true) {
-                                    val n = zin.read(buf)
-                                    if (n < 0) break
-                                    fo.write(buf, 0, n)
-                                    val p = if (total > 0) (got * 100 / total).toInt().coerceAtMost(99) else 0
-                                    if (p != lastP) {
-                                        lastP = p
-                                        progress = p
-                                        onProgress?.invoke()
-                                    }
-                                }
-                            }
-                            files++
-                        }
-                        zin.closeEntry()
-                        e = zin.nextEntry
-                    }
-                    zin.close()
-                    ok = files > 0 && modelDir() != null
-                    if (!ok) err = "The ZIP does not look like a converted image model."
-                }
-            } catch (t: Throwable) {
-                err = "Import failed: " + (t.message ?: "")
-            }
-            if (!ok) root().deleteRecursively()
-            importing = false
-            progress = 100
-            done(ok, err)
-            onProgress?.invoke()
-        }.start()
+    private fun await(text: String, target: String): String? {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val out = arrayOfNulls<String>(1)
+        Xlate.translate(text, target) { r, _ ->
+            out[0] = r
+            latch.countDown()
+        }
+        latch.await(40, java.util.concurrent.TimeUnit.SECONDS)
+        return out[0]
     }
 
-    private val stop = setOf(
-        "draw", "make", "create", "generate", "show", "image", "picture", "photo", "pic", "of", "a", "an", "the", "please",
-        "for", "me", "bana", "do", "de", "dein", "banao", "banado", "banana", "tasveer", "tasvir", "tasweer", "dikhao",
-        "dikha", "mujhe", "mere", "liye", "ek", "ki", "ka", "ke", "wali", "wala", "hai", "hain", "it", "this", "that",
-        "its", "isko", "usko", "usay", "isay", "add", "change", "put", "remove", "without", "karo", "kar", "kardo", "hata",
-        "laga", "badal", "shamil", "realistic", "real", "asli",
-        "تصویر", "بناؤ", "بنا", "دو", "دیں", "بنائیں", "کی", "کا", "کے", "ایک", "مجھے", "میری", "لیے", "فوٹو", "کریں", "کرو"
+    fun toEnglish(text: String, from: String): String? = if (from == "en") text else await(text, "en")
+
+    fun fromEnglish(text: String, to: String): String? = if (to == "en") text else await(text, to)
+}
+
+object Wiki {
+    private val stopEn = setOf(
+        "what", "whats", "is", "are", "was", "were", "who", "whom", "whose", "the", "a", "an", "of", "tell", "me", "about",
+        "explain", "define", "in", "on", "how", "does", "do", "did", "why", "when", "where", "which", "can", "you", "please",
+        "give", "information", "info", "meaning", "mean", "to", "for", "and", "it", "this", "that", "with", "know", "i", "my"
+    )
+    private val stopUr = setOf(
+        "کیا", "کون", "ہے", "ہیں", "کا", "کی", "کے", "میں", "بتاؤ", "بتائیں", "بتاو", "مجھے", "کس", "کب", "کہاں", "کیسے", "کیوں",
+        "ہوتا", "ہوتی", "ہوتے", "سے", "اور", "کو", "پر", "یہ", "وہ", "تھا", "تھی", "کتنا", "کتنی", "کتنے", "بارے", "متعلق", "آپ", "تم"
     )
 
+    fun topic(q: String): String {
+        val words = Regex("[\\p{L}\\p{N}]+").findAll(q.lowercase()).map { it.value }.toList()
+        return words.filter { !stopEn.contains(it) && !stopUr.contains(it) }.joinToString(" ").trim()
+    }
+
+    private fun get(url: String): String? {
+        try {
+            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 8000
+            c.readTimeout = 8000
+            c.setRequestProperty("User-Agent", "BtChat/1.0 (helper app)")
+            if (c.responseCode != 200) return null
+            return c.inputStream.bufferedReader().use { it.readText() }
+        } catch (e: Throwable) {
+            return null
+        }
+    }
+
+    /** Short summary from Wikipedia in the given language ("en" or "ur"), or null. */
+    fun answer(q: String, lang: String): String? {
+        if (!Xlate.online()) return null
+        val t = topic(q)
+        if (t.length < 2) return null
+        try {
+            val enc = java.net.URLEncoder.encode(t, "UTF-8")
+            val s = get("https://" + lang + ".wikipedia.org/w/api.php?action=query&list=search&srsearch=" + enc + "&srlimit=1&format=json&utf8=1") ?: return null
+            val arr = org.json.JSONObject(s).getJSONObject("query").getJSONArray("search")
+            if (arr.length() == 0) return null
+            val title = arr.getJSONObject(0).getString("title")
+            val key = java.net.URLEncoder.encode(title.replace(' ', '_'), "UTF-8").replace("+", "%20")
+            val sum = get("https://" + lang + ".wikipedia.org/api/rest_v1/page/summary/" + key) ?: return null
+            var ex = org.json.JSONObject(sum).optString("extract", "")
+            if (ex.isBlank() || ex.contains("may refer to") || ex.contains("کئی معانی")) return null
+            if (ex.length > 650) {
+                val cut = ex.lastIndexOf('.', 650)
+                ex = if (cut > 200) ex.substring(0, cut + 1) else ex.substring(0, 650) + "..."
+            }
+            return ex + "\n\n(Wikipedia: " + title + ")"
+        } catch (e: Throwable) {
+            return null
+        }
+    }
+}
+
+object Kb2 {
+    private val CAP = """
+pakistan|پاکستان|Islamabad|اسلام آباد
+india|بھارت|New Delhi|نئی دہلی
+india|ہندوستان|New Delhi|نئی دہلی
+china|چین|Beijing|بیجنگ
+afghanistan|افغانستان|Kabul|کابل
+iran|ایران|Tehran|تہران
+iraq|عراق|Baghdad|بغداد
+saudi arabia|سعودی عرب|Riyadh|ریاض
+turkey|ترکی|Ankara|انقرہ
+egypt|مصر|Cairo|قاہرہ
+united arab emirates|متحدہ عرب امارات|Abu Dhabi|ابوظہبی
+uae|امارات|Abu Dhabi|ابوظہبی
+qatar|قطر|Doha|دوحہ
+kuwait|کویت|Kuwait City|کویت سٹی
+oman|عمان|Muscat|مسقط
+bahrain|بحرین|Manama|منامہ
+jordan|اردن|Amman|عمّان
+lebanon|لبنان|Beirut|بیروت
+syria|شام|Damascus|دمشق
+yemen|یمن|Sanaa|صنعاء
+bangladesh|بنگلہ دیش|Dhaka|ڈھاکہ
+nepal|نیپال|Kathmandu|کھٹمنڈو
+bhutan|بھوٹان|Thimphu|تھمپو
+maldives|مالدیپ|Malé|مالے
+japan|جاپان|Tokyo|ٹوکیو
+south korea|جنوبی کوریا|Seoul|سیول
+north korea|شمالی کوریا|Pyongyang|پیانگ یانگ
+indonesia|انڈونیشیا|Jakarta|جکارتہ
+malaysia|ملائیشیا|Kuala Lumpur|کوالالمپور
+singapore|سنگاپور|Singapore|سنگاپور
+thailand|تھائی لینڈ|Bangkok|بینکاک
+vietnam|ویتنام|Hanoi|ہنوئی
+philippines|فلپائن|Manila|منیلا
+myanmar|میانمار|Naypyidaw|نیپیداو
+kazakhstan|قازقستان|Astana|آستانہ
+uzbekistan|ازبکستان|Tashkent|تاشقند
+azerbaijan|آذربائیجان|Baku|باکو
+russia|روس|Moscow|ماسکو
+ukraine|یوکرین|Kyiv|کیف
+poland|پولینڈ|Warsaw|وارسا
+germany|جرمنی|Berlin|برلن
+france|فرانس|Paris|پیرس
+italy|اٹلی|Rome|روم
+spain|سپین|Madrid|میڈرڈ
+portugal|پرتگال|Lisbon|لزبن
+netherlands|ہالینڈ|Amsterdam|ایمسٹرڈیم
+belgium|بیلجیم|Brussels|برسلز
+switzerland|سوئٹزرلینڈ|Bern|برن
+austria|آسٹریا|Vienna|ویانا
+sweden|سویڈن|Stockholm|سٹاک ہوم
+norway|ناروے|Oslo|اوسلو
+denmark|ڈنمارک|Copenhagen|کوپن ہیگن
+finland|فن لینڈ|Helsinki|ہیلسنکی
+greece|یونان|Athens|ایتھنز
+ireland|آئرلینڈ|Dublin|ڈبلن
+united kingdom|برطانیہ|London|لندن
+uk|برطانیہ|London|لندن
+england|انگلینڈ|London|لندن
+united states|امریکہ|Washington, D.C.|واشنگٹن ڈی سی
+usa|امریکا|Washington, D.C.|واشنگٹن ڈی سی
+america|امریکہ|Washington, D.C.|واشنگٹن ڈی سی
+canada|کینیڈا|Ottawa|اوٹاوا
+mexico|میکسیکو|Mexico City|میکسیکو سٹی
+brazil|برازیل|Brasília|برازیلیا
+argentina|ارجنٹائن|Buenos Aires|بیونس آئرس
+chile|چلی|Santiago|سینٹیاگو
+colombia|کولمبیا|Bogotá|بوگوٹا
+peru|پیرو|Lima|لیما
+cuba|کیوبا|Havana|ہوانا
+australia|آسٹریلیا|Canberra|کینبرا
+new zealand|نیوزی لینڈ|Wellington|ویلنگٹن
+south africa|جنوبی افریقہ|Pretoria|پریٹوریا
+nigeria|نائیجیریا|Abuja|ابوجا
+kenya|کینیا|Nairobi|نیروبی
+ethiopia|ایتھوپیا|Addis Ababa|ادیس ابابا
+morocco|مراکش|Rabat|رباط
+algeria|الجزائر|Algiers|الجزائر شہر
+tunisia|تیونس|Tunis|تیونس شہر
+libya|لیبیا|Tripoli|طرابلس
+sudan|سوڈان|Khartoum|خرطوم
+somalia|صومالیہ|Mogadishu|موغادیشو
+""".trimIndent()
+
+    private val FACTS = """
+founder pakistan|بانی پاکستان|The founder of Pakistan is Muhammad Ali Jinnah, known as Quaid-e-Azam.|پاکستان کے بانی محمد علی جناح ہیں جنہیں قائداعظم کہا جاتا ہے۔
+national poet|قومی شاعر|Pakistan's national poet is Allama Muhammad Iqbal.|پاکستان کے قومی شاعر علامہ محمد اقبال ہیں۔
+national language pakistan|پاکستان قومی زبان|The national language of Pakistan is Urdu.|پاکستان کی قومی زبان اردو ہے۔
+independence day pakistan|پاکستان یوم آزادی|Pakistan became independent on 14 August 1947.|پاکستان 14 اگست 1947 کو آزاد ہوا۔
+pakistan day|یوم پاکستان|Pakistan Day is on 23 March, remembering the Lahore Resolution of 1940.|یوم پاکستان 23 مارچ کو منایا جاتا ہے، یہ 1940 کی قرارداد لاہور کی یاد میں ہے۔
+provinces pakistan|پاکستان صوبے|Pakistan has four provinces: Punjab, Sindh, Khyber Pakhtunkhwa and Balochistan, plus Gilgit-Baltistan, Azad Kashmir and the Islamabad Capital Territory.|پاکستان میں چار صوبے ہیں: پنجاب، سندھ، خیبر پختونخوا اور بلوچستان، ساتھ گلگت بلتستان، آزاد کشمیر اور اسلام آباد کیپٹل ٹیریٹری۔
+national animal pakistan|پاکستان قومی جانور|The national animal of Pakistan is the Markhor.|پاکستان کا قومی جانور مارخور ہے۔
+national bird pakistan|پاکستان قومی پرندہ|The national bird of Pakistan is the Chukar partridge (chakor).|پاکستان کا قومی پرندہ چکور ہے۔
+national flower pakistan|پاکستان قومی پھول|The national flower of Pakistan is jasmine (chambeli).|پاکستان کا قومی پھول چنبیلی ہے۔
+national sport pakistan|پاکستان قومی کھیل|The national sport of Pakistan is field hockey.|پاکستان کا قومی کھیل ہاکی ہے۔
+currency pakistan|پاکستان کرنسی|The currency of Pakistan is the Pakistani rupee.|پاکستان کی کرنسی پاکستانی روپیہ ہے۔
+first prime minister pakistan|پاکستان پہلے وزیراعظم|The first prime minister of Pakistan was Liaquat Ali Khan.|پاکستان کے پہلے وزیراعظم لیاقت علی خان تھے۔
+largest city pakistan|پاکستان بڑا شہر|The largest city of Pakistan is Karachi.|پاکستان کا سب سے بڑا شہر کراچی ہے۔
+highest mountain pakistan|پاکستان بلند پہاڑ|The highest mountain in Pakistan is K2 at about 8,611 metres.|پاکستان کا سب سے بلند پہاڑ کے ٹو ہے، اس کی اونچائی تقریباً 8,611 میٹر ہے۔
+longest river pakistan|پاکستان طویل دریا|The longest river in Pakistan is the Indus.|پاکستان کا سب سے طویل دریا دریائے سندھ ہے۔
+national anthem pakistan|قومی ترانہ|Pakistan's national anthem, Qaumi Tarana, was written by Hafeez Jalandhari.|پاکستان کا قومی ترانہ حفیظ جالندھری نے لکھا۔
+population pakistan|پاکستان آبادی|Pakistan has a population of over 240 million people.|پاکستان کی آبادی 24 کروڑ سے زیادہ ہے۔
+surahs quran|قرآن سورتیں|The Quran has 114 surahs.|قرآن مجید میں 114 سورتیں ہیں۔
+paras quran|قرآن پارے|The Quran is divided into 30 paras (juz).|قرآن مجید 30 پاروں میں تقسیم ہے۔
+pillars islam|ارکان اسلام|The five pillars of Islam are Shahada, Salah, Zakat, Sawm (fasting) and Hajj.|اسلام کے پانچ ارکان ہیں: کلمہ شہادت، نماز، زکوٰۃ، روزہ اور حج۔
+ramadan month|رمضان مہینہ|Ramadan is the ninth month of the Islamic calendar.|رمضان اسلامی کیلنڈر کا نواں مہینہ ہے۔
+first revelation|پہلی وحی|The first revelation came to the Prophet in the Cave of Hira near Makkah.|پہلی وحی نبی کریم ﷺ پر مکہ کے قریب غارِ حرا میں نازل ہوئی۔
+hijra year|ہجرت سال|The Hijra to Madinah took place in 622 CE.|ہجرتِ مدینہ 622 عیسوی میں ہوئی۔
+kaaba located|کعبہ کہاں|The Kaaba is in Makkah, Saudi Arabia, inside Masjid al-Haram.|کعبہ مکہ مکرمہ، سعودی عرب میں مسجد الحرام کے اندر ہے۔
+speed light|روشنی رفتار|Light travels at about 299,792 km per second.|روشنی کی رفتار تقریباً 299,792 کلومیٹر فی سیکنڈ ہے۔
+boiling point water|پانی ابلتا|Water boils at 100 °C at sea level.|پانی سطحِ سمندر پر 100 ڈگری سینٹی گریڈ پر ابلتا ہے۔
+freezing point water|پانی جمتا|Water freezes at 0 °C.|پانی 0 ڈگری سینٹی گریڈ پر جمتا ہے۔
+how many planets|کتنے سیارے|There are eight planets in the solar system.|نظامِ شمسی میں آٹھ سیارے ہیں۔
+closest planet sun|سورج قریب سیارہ|Mercury is the closest planet to the Sun.|سورج کے سب سے قریب سیارہ عطارد (Mercury) ہے۔
+largest planet|بڑا سیارہ|Jupiter is the largest planet in the solar system.|نظامِ شمسی کا سب سے بڑا سیارہ مشتری ہے۔
+gravity earth|زمین کشش|Gravity on Earth is about 9.8 m/s².|زمین پر کششِ ثقل تقریباً 9.8 میٹر فی سیکنڈ مربع ہے۔
+bones human body|ہڈیاں انسانی جسم|An adult human body has 206 bones.|بالغ انسان کے جسم میں 206 ہڈیاں ہوتی ہیں۔
+teeth adult|دانت بالغ|An adult has 32 teeth.|بالغ انسان کے 32 دانت ہوتے ہیں۔
+heart chambers|دل خانے|The human heart has four chambers.|انسانی دل کے چار خانے ہوتے ہیں۔
+normal body temperature|جسم درجہ حرارت|Normal body temperature is about 37 °C (98.6 °F).|جسم کا عام درجہ حرارت تقریباً 37 ڈگری سینٹی گریڈ (98.6 ف) ہوتا ہے۔
+blood groups|خون گروپ|The main blood groups are A, B, AB and O, each positive or negative.|خون کے بنیادی گروپ A، B، AB اور O ہیں، ہر ایک مثبت یا منفی۔
+formula water|پانی فارمولا|The chemical formula of water is H2O.|پانی کا کیمیائی فارمولا H2O ہے۔
+formula salt|نمک فارمولا|The chemical formula of table salt is NaCl.|کھانے کے نمک کا کیمیائی فارمولا NaCl ہے۔
+what photosynthesis|فوٹو سنتھیسس|Photosynthesis is how plants make food from sunlight, water and carbon dioxide, releasing oxygen.|فوٹو سنتھیسس وہ عمل ہے جس میں پودے سورج کی روشنی، پانی اور کاربن ڈائی آکسائیڈ سے خوراک بناتے اور آکسیجن چھوڑتے ہیں۔
+symbol gold|سونا علامت|The chemical symbol of gold is Au.|سونے کی کیمیائی علامت Au ہے۔
+value pi|پائی قیمت|The value of pi is about 3.14159.|پائی کی قیمت تقریباً 3.14159 ہے۔
+how many continents|کتنے براعظم|There are seven continents: Asia, Africa, North America, South America, Antarctica, Europe and Australia.|سات براعظم ہیں: ایشیا، افریقہ، شمالی امریکہ، جنوبی امریکہ، انٹارکٹیکا، یورپ اور آسٹریلیا۔
+how many oceans|کتنے سمندر|There are five oceans: Pacific, Atlantic, Indian, Southern and Arctic.|پانچ بڑے سمندر ہیں: بحرالکاہل، بحرِ اوقیانوس، بحرِ ہند، جنوبی اور بحرِ منجمد شمالی۔
+largest ocean|بڑا سمندر|The Pacific is the largest ocean.|سب سے بڑا سمندر بحرالکاہل (Pacific) ہے۔
+largest continent|بڑا براعظم|Asia is the largest continent.|سب سے بڑا براعظم ایشیا ہے۔
+highest mountain world|دنیا بلند پہاڑ|Mount Everest is the highest mountain in the world at about 8,849 metres.|دنیا کا سب سے بلند پہاڑ ماؤنٹ ایورسٹ ہے، اونچائی تقریباً 8,849 میٹر۔
+longest river world|دنیا طویل دریا|The Nile (about 6,650 km) is usually named the longest river, though some measurements make the Amazon longer.|دریائے نیل (تقریباً 6,650 کلومیٹر) کو عموماً سب سے طویل دریا کہا جاتا ہے، بعض پیمائشوں میں ایمیزون زیادہ لمبا آتا ہے۔
+largest animal|بڑا جانور|The blue whale is the largest animal.|سب سے بڑا جانور نیلی وہیل ہے۔
+fastest animal|تیز جانور|The cheetah is the fastest land animal (about 100 km/h in sprints).|خشکی کا سب سے تیز جانور چیتا ہے، چھوٹے فاصلے پر تقریباً 100 کلومیٹر فی گھنٹہ۔
+tallest animal|لمبا جانور|The giraffe is the tallest animal.|سب سے لمبا جانور زرافہ ہے۔
+days leap year|لیپ سال دن|A leap year has 366 days.|لیپ کے سال میں 366 دن ہوتے ہیں۔
+days year|سال دن|A normal year has 365 days.|عام سال میں 365 دن ہوتے ہیں۔
+first man moon|پہلا انسان چاند|Neil Armstrong was the first person on the Moon, on 20 July 1969 (Apollo 11).|چاند پر پہلے انسان نیل آرمسٹرانگ تھے، 20 جولائی 1969 کو (اپولو 11)۔
+invented telephone|ٹیلیفون ایجاد|The telephone was invented by Alexander Graham Bell in 1876.|ٹیلیفون الیگزینڈر گراہم بیل نے 1876 میں ایجاد کیا۔
+invented light bulb|بلب ایجاد|Thomas Edison made the first practical light bulb in 1879.|تھامس ایڈیسن نے 1879 میں پہلا عملی بلب بنایا۔
+invented web|ویب ایجاد|The World Wide Web was invented by Tim Berners-Lee in 1989.|ورلڈ وائیڈ ویب ٹم برنرز لی نے 1989 میں ایجاد کیا۔
+first world war|پہلی عالمی جنگ|The First World War lasted from 1914 to 1918.|پہلی عالمی جنگ 1914 سے 1918 تک جاری رہی۔
+second world war|دوسری عالمی جنگ|The Second World War lasted from 1939 to 1945.|دوسری عالمی جنگ 1939 سے 1945 تک جاری رہی۔
+pakistan world cup|پاکستان ورلڈ کپ|Pakistan won the 50-over Cricket World Cup in 1992 under Imran Khan, and the T20 World Cup in 2009.|پاکستان نے 1992 میں عمران خان کی قیادت میں ون ڈے ورلڈ کپ اور 2009 میں ٹی ٹوئنٹی ورلڈ کپ جیتا۔
+united nations founded|اقوام متحدہ قیام|The United Nations was founded in 1945.|اقوام متحدہ 1945 میں قائم ہوئی۔
+google founded|گوگل قیام|Google was founded in 1998 by Larry Page and Sergey Brin.|گوگل 1998 میں لیری پیج اور سرگے برن نے قائم کیا۔
+what html|ایچ ٹی ایم ایل|HTML (HyperText Markup Language) is the language used to structure web pages.|HTML ویب صفحات کا ڈھانچہ بنانے والی زبان ہے۔
+what css|سی ایس ایس|CSS (Cascading Style Sheets) controls the colors, fonts and layout of web pages.|CSS ویب صفحات کے رنگ، فونٹ اور ترتیب کو کنٹرول کرتی ہے۔
+what javascript|جاوا اسکرپٹ|JavaScript is the programming language that makes web pages interactive.|جاوا اسکرپٹ وہ پروگرامنگ زبان ہے جو ویب صفحات کو متحرک بناتی ہے۔
+what api|اے پی آئی|An API (Application Programming Interface) lets one program talk to another.|API وہ ذریعہ ہے جس سے ایک پروگرام دوسرے پروگرام سے بات کرتا ہے۔
+pythagoras theorem|فیثاغورث|Pythagoras theorem: in a right-angled triangle, a² + b² = c² where c is the longest side.|فیثاغورث کا قاعدہ: قائمہ الزاویہ تکون میں a² + b² = c² ہوتا ہے، جہاں c سب سے لمبا ضلع ہے۔
+sum angles triangle|تکون زاویے مجموعہ|The angles of a triangle add up to 180°.|تکون کے تینوں زاویوں کا مجموعہ 180 ڈگری ہوتا ہے۔
+area circle|دائرہ رقبہ|The area of a circle is π × r².|دائرے کا رقبہ π × r² ہوتا ہے۔
+circumference circle|دائرہ محیط|The circumference of a circle is 2 × π × r.|دائرے کا محیط 2 × π × r ہوتا ہے۔
+what prime number|مفرد عدد|A prime number is greater than 1 and divisible only by 1 and itself, like 2, 3, 5, 7.|مفرد عدد وہ ہے جو 1 سے بڑا ہو اور صرف 1 اور اپنے آپ سے تقسیم ہو، جیسے 2، 3، 5، 7۔
+age earth|زمین عمر|The Earth is about 4.5 billion years old.|زمین کی عمر تقریباً 4.5 ارب سال ہے۔
+distance moon|چاند فاصلہ|The Moon is about 384,400 km from the Earth.|چاند زمین سے تقریباً 384,400 کلومیٹر دور ہے۔
+largest country|بڑا ملک|Russia is the largest country by area.|رقبے کے لحاظ سے سب سے بڑا ملک روس ہے۔
+smallest country|چھوٹا ملک|Vatican City is the smallest country in the world.|دنیا کا سب سے چھوٹا ملک ویٹیکن سٹی ہے۔
+tallest building|بلند عمارت|The Burj Khalifa in Dubai is the tallest building at about 828 metres.|دبئی کا برج خلیفہ سب سے بلند عمارت ہے، اونچائی تقریباً 828 میٹر۔
+""".trimIndent()
+
+    private fun capRows(): List<List<String>> = CAP.lines().map { it.split("|") }.filter { it.size == 4 }
+    private fun factRows(): List<List<String>> = FACTS.lines().map { it.split("|") }.filter { it.size == 4 }
+
+    fun answer(ql: String, q: String, ur: Boolean): String? {
+        val en = ql.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.toSet()
+        val uTok = q.split(Regex("[\\s،۔؟?!.,]+")).filter { it.isNotEmpty() }.toSet()
+        val askCap = en.contains("capital") || uTok.contains("دارالحکومت") || uTok.contains("راجدھانی") || uTok.contains("کیپیٹل")
+        if (askCap) {
+            var best: List<String>? = null
+            var bl = 0
+            for (r in capRows()) {
+                val hitEn = if (r[0].contains(' ')) ql.contains(r[0]) else en.contains(r[0])
+                val hitUr = q.contains(r[1])
+                if ((hitEn || hitUr) && r[0].length > bl) {
+                    best = r
+                    bl = r[0].length
+                }
+            }
+            if (best != null) {
+                val cn = best[0].split(' ').joinToString(" ") { w -> w.replaceFirstChar { c -> c.uppercase() } }
+                return if (ur) best[1] + " کا دارالحکومت " + best[3] + " ہے۔" else "The capital of " + cn + " is " + best[2] + "."
+            }
+        }
+        for (r in factRows()) {
+            val ke = r[0].split(' ').filter { it.isNotEmpty() }
+            val ku = r[1].split(' ').filter { it.isNotEmpty() }
+            val okEn = ke.isNotEmpty() && ke.all { en.contains(it) }
+            val okUr = ku.isNotEmpty() && ku.all { uTok.contains(it) }
+            if (okEn || okUr) return if (ur) r[3] else r[2]
+        }
+        return null
+    }
+}
+
+// ======================= Roman Urdu understanding (Urdu written with English letters) =======================
+
+object RomanUrdu {
     val rom: Map<String, String> = mapOf(
         "sher" to "lion", "babbar" to "tiger", "haathi" to "elephant", "hathi" to "elephant", "unth" to "camel",
         "ghora" to "horse", "gaye" to "cow", "gai" to "cow", "bakri" to "goat", "bheir" to "sheep", "kutta" to "dog",
@@ -4136,276 +3772,6 @@ object Imagen {
         "joota" to "shoe", "jootay" to "shoe", "topi" to "hat", "paisa" to "money", "kuta" to "dog", "gaadi" to "car"
     )
 
-    private val urd: Map<String, String> = mapOf(
-        "رات" to "night", "دن" to "daytime", "صبح" to "morning", "شام" to "evening", "سمندر" to "sea", "دریا" to "river",
-        "پہاڑ" to "mountain", "گھر" to "house", "چاند" to "moon", "ستارے" to "stars", "سورج" to "sun", "بادل" to "clouds",
-        "بارش" to "rain", "برف" to "snow", "آگ" to "fire", "درخت" to "tree", "جنگل" to "forest", "پھول" to "flower",
-        "گلاب" to "rose", "باغ" to "garden", "صحرا" to "desert", "آسمان" to "sky", "لڑکا" to "boy", "لڑکی" to "girl",
-        "عورت" to "woman", "آدمی" to "man", "بچہ" to "child", "مسجد" to "mosque", "گاڑی" to "car", "کشتی" to "boat",
-        "نیلا" to "blue", "سرخ" to "red", "ہرا" to "green", "سبز" to "green", "پیلا" to "yellow", "کالا" to "black",
-        "سفید" to "white", "خوبصورت" to "beautiful", "بڑا" to "big", "چھوٹا" to "small", "پر" to "on", "میں" to "in",
-        "اور" to "and", "کے" to "of", "ساتھ" to "with", "نیچے" to "under", "اوپر" to "above"
-    )
-
-    fun isTweak(low: String): Boolean {
-        if (lastPrompt == null) return false
-        val pron = listOf("make it", "turn it", "isko", "usko", "usay", "isay", "اسے", "اس کو", "isme", "is mein", "is me ")
-        if (pron.any { low.contains(it) }) return true
-        val verbs = listOf("add ", "remove", "without", "change", "put ", "شامل", "ہٹا", "نکال", "بدل", "hata", "badal", "laga")
-        val fresh = listOf("draw", "generate", "create", "new picture", "نئی")
-        return verbs.any { low.contains(it) } && !fresh.any { low.contains(it) }
-    }
-
-    fun isReq(low: String): Boolean =
-        ImageGen.isRequest(low) || listOf("tasveer", "tasvir", "tasweer", "dikhao", "dikha do", "فوٹو", "realistic").any { low.contains(it) }
-
-    /** Turns Roman Urdu, Urdu or any other language into a short English phrase for the model. */
-    fun buildPrompt(text: String, done: (String) -> Unit) {
-        val low = text.lowercase()
-        val toks = Regex("[\\p{L}\\p{M}]+").findAll(low).map { it.value }.toList()
-        val out = ArrayList<String>()
-        var unknown = false
-        for (t in toks) {
-            if (stop.contains(t)) continue
-            val m = rom[t] ?: urd[t]
-            if (m != null) {
-                out.add(m)
-                continue
-            }
-            val th = Things.all.firstOrNull { it.ur == t }
-            if (th != null) {
-                out.add(th.key)
-                continue
-            }
-            if (t.all { it.code < 128 }) out.add(t) else unknown = true
-        }
-        val core = out.joinToString(" ").trim()
-        if (unknown) {
-            Xlate.translate(text, "en") { r, _ -> done(if (!r.isNullOrBlank()) r else core.ifBlank { text }) }
-        } else done(core.ifBlank { text })
-    }
-
-    fun combine(phrase: String, tweak: Boolean, low: String): String {
-        val lp = lastPrompt
-        if (!tweak || lp == null) return phrase
-        val removing = listOf("remove", "without", "hata", "نکال", "ہٹا").any { low.contains(it) }
-        if (removing) {
-            var r: String = lp
-            for (w in phrase.split(" ")) if (w.length > 2) r = r.replace(w, "", ignoreCase = true)
-            r = r.replace(Regex("\\s+"), " ").replace(" ,", ",").trim().trim(',').trim()
-            return r.ifBlank { phrase }
-        }
-        return lp + ", " + phrase
-    }
-
-    private const val P = "com.google.mediapipe.tasks.vision.imagegenerator.ImageGenerator"
-
-    /** The engine is looked up at run time, so the app also installs and works on every phone without it. */
-
-    class Pack(val id: String, val repo: String, val dir: String, val label: String, val mb: Int)
-
-    val packs = listOf(
-        Pack("tiny", "vikasghodke/tiny-sd-webgpu-500mb", "imagegen_onnx_tiny", "Tiny", 465),
-        Pack("small", "danyalmalik/tiny-sd-ONNX-WebGPU", "imagegen_onnx", "Small", 1000)
-    )
-
-    fun packRoot(p: Pack): java.io.File = java.io.File(Hub.app.filesDir, p.dir)
-
-    fun packDone(p: Pack): Boolean = java.io.File(packRoot(p), "complete.flag").exists()
-
-    fun activePack(): Pack? = packs.firstOrNull { packDone(it) }
-
-    fun smallInstalled(): Boolean = activePack() != null
-
-    fun smallRoot(): java.io.File = packRoot(activePack() ?: packs[0])
-
-    fun queuedPack(): Pack? = packs.firstOrNull { Hub.flag("xq_img_" + it.id, false) }
-
-    fun generate(core: String): android.graphics.Bitmap? {
-        if (!smallInstalled()) return generateMp(core)
-        val cls: Class<*> = try {
-            Class.forName("com.aoun.btchat.OnnxSd")
-        } catch (e: Throwable) {
-            throw IllegalStateException("This build has no image engine.")
-        }
-        val inst = cls.getField("INSTANCE").get(null)
-        val m = cls.getMethod("generate", String::class.java, String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-        val prompt = core + ", photorealistic, highly detailed, natural lighting, sharp focus"
-        try {
-            return m.invoke(inst, smallRoot().absolutePath, prompt, 14, (System.currentTimeMillis() % 100000).toInt()) as android.graphics.Bitmap
-        } catch (e: java.lang.reflect.InvocationTargetException) {
-            throw (e.targetException ?: e)
-        }
-    }
-
-    private fun httpFetch(urlStr: String, dest: java.io.File, onBytes: (Long) -> Unit) {
-        dest.parentFile?.mkdirs()
-        val have = if (dest.exists()) dest.length() else 0L
-        val conn = java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection
-        conn.connectTimeout = 20000
-        conn.readTimeout = 30000
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty("Accept-Encoding", "identity")
-        conn.setRequestProperty("User-Agent", "BtChat/1.0")
-        if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-")
-        conn.connect()
-        val code = conn.responseCode
-        if (code == 416) return
-        if (code != 200 && code != 206) throw java.io.IOException("Server answered " + code)
-        val append = code == 206
-        val input = conn.inputStream
-        java.io.FileOutputStream(dest, append).use { fo ->
-            val buf = ByteArray(1 shl 16)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                fo.write(buf, 0, n)
-                onBytes(n.toLong())
-            }
-        }
-        input.close()
-    }
-
-    private fun keepFile(p: Pack, n: String): Boolean =
-        if (p.id == "tiny") n.endsWith(".onnx")
-        else listOf("text_encoder/", "unet/", "vae_decoder/", "tokenizer/", "scheduler/").any { n.startsWith(it) } && !n.endsWith(".md")
-
-    /** Downloads a small picture model file by file, resumes after a lost connection. */
-    fun downloadPack(p: Pack, done: (Boolean, String?) -> Unit) {
-        if (downloading || importing) return
-        val root = packRoot(p)
-        if (!root.exists() && Hub.app.filesDir.usableSpace < (p.mb + 500L) * 1024 * 1024) {
-            done(false, "Not enough free storage. About " + (p.mb + 500) + " MB is needed.")
-            return
-        }
-        downloading = true
-        progress = 0
-        Thread {
-            var ok = false
-            var err: String? = null
-            var retryLater = false
-            try {
-                val api = java.net.URL("https://huggingface.co/api/models/" + p.repo + "?blobs=true").openConnection() as java.net.HttpURLConnection
-                api.connectTimeout = 20000
-                api.readTimeout = 30000
-                api.setRequestProperty("User-Agent", "BtChat/1.0")
-                if (api.responseCode != 200) throw java.io.IOException("Server answered " + api.responseCode)
-                val txt = api.inputStream.bufferedReader().use { it.readText() }
-                val sib = org.json.JSONObject(txt).getJSONArray("siblings")
-                val urls = ArrayList<String>()
-                val dests = ArrayList<String>()
-                val sizes = ArrayList<Long>()
-                for (i in 0 until sib.length()) {
-                    val o = sib.getJSONObject(i)
-                    val n = o.getString("rfilename")
-                    if (keepFile(p, n)) {
-                        urls.add("https://huggingface.co/" + p.repo + "/resolve/main/" + n)
-                        dests.add(n)
-                        sizes.add(o.optLong("size", 0L))
-                    }
-                }
-                if (dests.none { it.contains("unet") && it.endsWith(".onnx") }) throw IllegalStateException("Model files were not found on the server")
-                if (!dests.contains("tokenizer/vocab.json")) {
-                    urls.add("https://huggingface.co/openai/clip-vit-base-patch32/resolve/main/vocab.json")
-                    dests.add("tokenizer/vocab.json")
-                    sizes.add(1000000L)
-                }
-                if (!dests.contains("tokenizer/merges.txt")) {
-                    urls.add("https://huggingface.co/openai/clip-vit-base-patch32/resolve/main/merges.txt")
-                    dests.add("tokenizer/merges.txt")
-                    sizes.add(525000L)
-                }
-                val total = sizes.sum().coerceAtLeast(1L)
-                var doneBytes = 0L
-                var lastP = -1
-                for (i in dests.indices) {
-                    val f = java.io.File(root, dests[i])
-                    val exp = sizes[i]
-                    val had = if (f.exists()) f.length() else 0L
-                    if (exp > 0 && had == exp) {
-                        doneBytes += exp
-                        continue
-                    }
-                    doneBytes += had
-                    httpFetch(urls[i], f) { n ->
-                        doneBytes += n
-                        val pc = (doneBytes * 100 / total).toInt().coerceAtMost(99)
-                        if (pc != lastP) {
-                            lastP = pc
-                            progress = pc
-                            onProgress?.invoke()
-                        }
-                    }
-                    if (exp > 1500000L && f.length() != exp) throw java.io.IOException("Connection lost")
-                }
-                val okParts = listOf("text_encoder", "unet", "decoder").all { key ->
-                    root.walkTopDown().any { it.isFile && it.name.endsWith(".onnx") && it.path.removePrefix(root.path).contains(key) }
-                }
-                if (!okParts) throw IllegalStateException("Some model parts are missing")
-                java.io.File(root, "complete.flag").writeText("ok")
-                ok = true
-            } catch (t: java.io.IOException) {
-                err = t.message ?: "Download failed"
-                retryLater = true
-            } catch (t: Throwable) {
-                err = t.message ?: "Download failed"
-            }
-            downloading = false
-            progress = 100
-            if (ok) Hub.setFlag("xq_img_" + p.id, false) else if (retryLater) Hub.setFlag("xq_img_" + p.id, true)
-            done(ok, err)
-            onProgress?.invoke()
-        }.start()
-    }
-
-    private fun generateMp(core: String): android.graphics.Bitmap? {
-        val dir = modelDir() ?: return null
-        val cls: Class<*> = try {
-            Class.forName(P)
-        } catch (e: Throwable) {
-            throw IllegalStateException("This build has no image engine.")
-        }
-        var g = gen
-        if (g == null) {
-            val optCls = Class.forName(P + "\$ImageGeneratorOptions")
-            val bCls = Class.forName(P + "\$ImageGeneratorOptions\$Builder")
-            val builder = optCls.getMethod("builder").invoke(null)
-            bCls.getMethod("setImageGeneratorModelDirectory", String::class.java).invoke(builder, dir.absolutePath)
-            val opts = bCls.getMethod("build").invoke(builder)
-            g = cls.getMethod("createFromOptions", android.content.Context::class.java, optCls).invoke(null, Hub.app, opts)
-            gen = g
-        }
-        val prompt = core + ", photorealistic, highly detailed, natural lighting, sharp focus, 8k photo"
-        val seed = (System.currentTimeMillis() % 100000).toInt()
-        val res = cls.getMethod("generate", String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-            .invoke(g, prompt, 20, seed)
-        val mpi = res!!.javaClass.getMethod("generatedImage").invoke(res)
-        val ext = Class.forName("com.google.mediapipe.framework.image.BitmapExtractor")
-        val mpCls = Class.forName("com.google.mediapipe.framework.image.MPImage")
-        return ext.getMethod("extract", mpCls).invoke(null, mpi) as android.graphics.Bitmap
-    }
-
-    /** Adds a dark band under the picture saying it was created by FSA AI. */
-    fun stamp(src: android.graphics.Bitmap): android.graphics.Bitmap {
-        val band = (src.height * 0.09f).toInt().coerceAtLeast(40)
-        val out = android.graphics.Bitmap.createBitmap(src.width, src.height + band, android.graphics.Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(out)
-        c.drawBitmap(src, 0f, 0f, null)
-        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        p.color = android.graphics.Color.parseColor("#0F172A")
-        c.drawRect(0f, src.height.toFloat(), src.width.toFloat(), (src.height + band).toFloat(), p)
-        p.color = android.graphics.Color.WHITE
-        p.typeface = android.graphics.Typeface.DEFAULT_BOLD
-        p.textSize = band * 0.5f
-        p.textAlign = android.graphics.Paint.Align.CENTER
-        c.drawText("Created by FSA AI", src.width / 2f, src.height + band * 0.68f, p)
-        return out
-    }
-}
-
-// ======================= Roman Urdu understanding (Urdu written with English letters) =======================
-
-object RomanUrdu {
     private val markers = setOf(
         "aap", "ap", "tum", "tumhara", "tumhari", "mujhe", "mera", "meri", "mere", "hai", "hain", "kya", "kaise", "kaisa",
         "kaisi", "kaisay", "kahan", "kab", "kyun", "kyon", "kaun", "kon", "kitna", "kitne", "kitni", "batao", "bataiye",
@@ -4459,7 +3825,7 @@ object RomanUrdu {
         val out = ArrayList<String>()
         for (w in Regex("[a-z]+|[0-9]+|[+*/=-]").findAll(t).map { it.value }) {
             if (drop.contains(w)) continue
-            out.add(rw[w] ?: Imagen.rom[w] ?: w)
+            out.add(rw[w] ?: rom[w] ?: w)
         }
         return out.joinToString(" ").trim().ifBlank { low }
     }
@@ -4906,12 +4272,10 @@ object FsaAi {
         return null
     }
 
-    fun fallback(ur: Boolean): String {
-        return if (ur)
-            "میں ایک چھوٹا آف لائن اسسٹنٹ ہوں، شاید مجھے یہ معلوم نہ ہو۔ آپ مجھے سکھا سکتے ہیں: لکھیں \"learn: سوال = جواب\"۔ یا مجھ سے BT Chat، وقت، حساب، اکائیوں کی تبدیلی، دارالحکومت، ترجمہ، تصویر بنانے کے بارے میں پوچھیں۔ سب کچھ دیکھنے کے لیے \"help\" لکھیں۔"
-        else
-            "I am a small offline assistant, so I may not know that. You can teach me: write \"learn: question = answer\". Or ask me about BT Chat, the time, calculations, unit conversion, capitals, translation, or ask me to draw a picture. Type \"help\" to see everything."
-    }
+    fun fallback(ur: Boolean): String = if (ur)
+        "مجھے اس کا جواب نہیں ملا۔ انٹرنیٹ آن ہو تو میں ویکیپیڈیا سے ڈھونڈ لیتا ہوں۔ آپ مجھے سکھا بھی سکتے ہیں: لکھیں \"learn: سوال = جواب\"۔ یا مجھ سے BT Chat، وقت، حساب کتاب، ترجمہ، ممالک اور عام معلومات کے بارے میں پوچھیں۔"
+    else
+        "I could not find an answer to that. When the internet is on I look things up on Wikipedia. You can also teach me: write \"learn: question = answer\". Or ask me about BT Chat, the time, calculations, translation, countries and general knowledge."
 
     fun answer(q0: String, appLang: String, ctx: Context, kb: (String) -> String?): String {
         val ur = appLang == "ur" || q0.any { it in '\u0600'..'\u06FF' }

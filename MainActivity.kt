@@ -1315,10 +1315,6 @@ class MainActivity : Activity(), UiListener {
                 val qu = data?.data
                 if (qu != null) decodeQrImage(qu)
             }
-            31 -> {
-                val u = data?.data
-                if (u != null) startModelImport(u)
-            }
             10 -> {
                 val cd = data?.clipData
                 if (cd != null && cd.itemCount > 0) {
@@ -2340,20 +2336,12 @@ class MainActivity : Activity(), UiListener {
             hs.isHorizontalScrollBarEnabled = false
             hs.setBackgroundColor(surface)
             val chips = LinearLayout(this)
-            chips.setPadding(dp(8), dp(6), dp(8), dp(2))
+            chips.setPadding(dp(8), dp(6), dp(8), dp(4))
             val libChip = label("\uD83D\uDCDA " + tr("Libraries"), 13f, Color.WHITE)
             libChip.background = rounded(Color.parseColor("#7C3AED"), 18)
             libChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             libChip.setOnClickListener { showLibraries() }
             chips.addView(libChip, lp(W, W).apply { rightMargin = dp(8) })
-            val saveChip = label("\uD83D\uDCBE " + tr("Save last picture"), 13f, Color.WHITE)
-            saveChip.background = rounded(Color.parseColor("#0F766E"), 18)
-            saveChip.setPadding(dp(14), dp(7), dp(14), dp(7))
-            saveChip.setOnClickListener {
-                val lastPic = Hub.db.msgs(Hub.AI_ID).lastOrNull { it.isFile && it.progress >= 100 }
-                if (lastPic != null) saveToPhone(lastPic) else toast("No picture to save yet.")
-            }
-            chips.addView(saveChip, lp(W, W).apply { rightMargin = dp(8) })
             autoSpeak = Hub.flag("auto_speak", false)
             val speakChip = label("", 13f, Color.WHITE)
             val setSpeakLabel = { speakChip.text = "\uD83D\uDD0A " + tr("Read aloud") + ": " + tr(if (autoSpeak) "On" else "Off") }
@@ -2367,12 +2355,7 @@ class MainActivity : Activity(), UiListener {
                 if (autoSpeak) initTts() else tts?.stop()
             }
             chips.addView(speakChip, lp(W, W).apply { rightMargin = dp(8) })
-            val micChip = label("\uD83C\uDFA4 " + tr("Dictate"), 13f, Color.WHITE)
-            micChip.background = rounded(Color.parseColor("#B45309"), 18)
-            micChip.setPadding(dp(14), dp(7), dp(14), dp(7))
-            micChip.setOnClickListener { startDictation() }
-            chips.addView(micChip, lp(W, W).apply { rightMargin = dp(8) })
-            for (s in arrayOf("Help", "translate to urdu: Good morning", "Draw a sunset over the sea", "What time is it", "How do I add a friend", "Tell me a joke", "Capital of Pakistan", "15% of 200")) {
+            for (s in arrayOf("Help", "What time is it", "Capital of Pakistan", "pakistan ki capital kya hai", "Who is Albert Einstein", "Tell me a joke", "15% of 200", "translate to urdu: Good morning")) {
                 val chip = label(s, 13f, btnFg)
                 chip.background = rippleRounded(btnBg, 18)
                 chip.setPadding(dp(14), dp(7), dp(14), dp(7))
@@ -2388,7 +2371,7 @@ class MainActivity : Activity(), UiListener {
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(10), dp(8), dp(10), dp(8))
         val attach = iconBtn(4, pageBg, ink) { showAttachMenu() }
-        bar.addView(attach, lp(dp(46), dp(46)).apply { rightMargin = dp(8) })
+        if (peer != Hub.AI_ID) bar.addView(attach, lp(dp(46), dp(46)).apply { rightMargin = dp(8) })
         val input = EditText(this)
         input.hint = tr("Type a message")
         input.setTextColor(ink)
@@ -2412,7 +2395,9 @@ class MainActivity : Activity(), UiListener {
         action.background = circle(teal)
         action.addView(actionGlyph, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         action.setOnClickListener {
-            if (input.text.toString().trim().isEmpty()) startRecording() else sendMsg()
+            if (input.text.toString().trim().isEmpty()) {
+                if (peer == Hub.AI_ID) startDictation() else startRecording()
+            } else sendMsg()
         }
         input.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
@@ -2843,41 +2828,6 @@ class MainActivity : Activity(), UiListener {
         Xlate.retryQueue()
     }
 
-    private fun startImageInstall(p: Imagen.Pack) {
-        val ur = Hub.lang() == "ur"
-        val msg = if (ur) "یہ Hugging Face سے تقریباً " + p.mb + " MB ڈاؤن لوڈ کرے گا (" + p.repo + "، CreativeML OpenRAIL-M لائسنس) اور تقریباً " + (p.mb + 500) + " MB خالی جگہ چاہیے۔ ہو سکے تو Wi-Fi استعمال کریں۔ نیٹ ٹوٹ جائے تو وہیں سے جاری ہو جائے گا۔ فون پر ایک تصویر میں کئی منٹ لگ سکتے ہیں۔"
-        else "This downloads about " + p.mb + " MB from Hugging Face (" + p.repo + ", CreativeML OpenRAIL-M license) and needs about " + (p.mb + 500) + " MB of free space. Use Wi-Fi if you can. If the network drops, it continues from the same place when the network is back. A picture can take several minutes on a phone."
-        dlg().setTitle(tr("Install picture library")).setMessage(msg)
-            .setPositiveButton(tr("Install")) { _, _ ->
-                Imagen.onProgress = { runOnUiThread { renderLibs() } }
-                Imagen.downloadPack(p) { ok, err ->
-                    runOnUiThread { renderLibs() }
-                    val u = Hub.lang() == "ur"
-                    Hub.aiSay(if (ok) Imagen.doneMsg(u) else if (Imagen.queuedInstall()) Imagen.waitMsg(u) else Imagen.failMsg(u, err))
-                }
-                renderLibs()
-            }
-            .setNegativeButton(tr("Cancel"), null)
-            .show()
-    }
-
-    private fun startModelImport(u: Uri) {
-        Imagen.onProgress = { runOnUiThread { renderLibs() } }
-        toast("Importing...")
-        Imagen.importZip(u) { ok, err ->
-            runOnUiThread {
-                toast(if (ok) "Image model installed" else (err ?: "Import failed."))
-                renderLibs()
-            }
-            val ur = Hub.lang() == "ur"
-            Hub.aiSay(
-                if (ok) (if (ur) "\u2705 فوٹو جیسی تصاویر کی لائبریری انسٹال ہو گئی۔ اب لکھیں: sher ki tasveer banao، یا: draw a mountain lake at sunset"
-                else "\u2705 The realistic picture library is installed. Now write: draw a lion in the forest, or in Roman Urdu: sher ki tasveer banao")
-                else (if (ur) "ماڈل انسٹال نہیں ہو سکا: " + (err ?: "") else "The model could not be installed: " + (err ?: ""))
-            )
-        }
-    }
-
     private fun closeLibs() {
         val v = libsView ?: return
         libsView = null
@@ -2892,53 +2842,6 @@ class MainActivity : Activity(), UiListener {
             val b = libsBody ?: return@downloaded
             b.removeAllViews()
             val ur = Hub.lang() == "ur"
-            val ic = LinearLayout(this)
-            ic.orientation = LinearLayout.VERTICAL
-            ic.setPadding(dp(16), dp(10), dp(16), dp(10))
-            ic.addView(label("\uD83D\uDDBC " + tr("Realistic pictures (offline)"), 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
-            val imgInstalled = Imagen.installed()
-            val imgState = if (Imagen.downloading) tr("Downloading...") + " " + Imagen.progress + "%"
-            else if (Imagen.importing) tr("Installing...") + " " + Imagen.progress + "%"
-            else if (imgInstalled) "\u2713 " + tr("Installed") + " (" + Imagen.sizeMb() + " MB)"
-            else if (Imagen.queuedInstall()) tr("Waiting for network")
-            else tr("Not installed")
-            ic.addView(label(imgState, 12f, if (imgInstalled) teal else gray))
-            ic.addView(label(tr("Small model of about 1 GB. Needs 3 GB RAM or more; a picture can take several minutes."), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
-            val bInst = btn("Install tiny model (about 0.5 GB)", btnBg, btnFg) { startImageInstall(Imagen.packs[0]) }
-            bInst.isEnabled = !Imagen.importing && !Imagen.downloading && !imgInstalled
-            ic.addView(bInst, lp(M, W))
-            val bInst2 = btn("Install small model (about 1 GB)", btnBg, btnFg) { startImageInstall(Imagen.packs[1]) }
-            bInst2.isEnabled = !Imagen.importing && !Imagen.downloading && !imgInstalled
-            ic.addView(bInst2, lp(M, W))
-            val irow = LinearLayout(this)
-            val bImp = btn("Import model (.zip)", btnBg, btnFg) {
-                val it2 = Intent(Intent.ACTION_OPEN_DOCUMENT)
-                it2.addCategory(Intent.CATEGORY_OPENABLE)
-                it2.type = "*/*"
-                startActivityForResult(it2, 31)
-            }
-            bImp.isEnabled = !Imagen.importing && !Imagen.downloading
-            bImp.textSize = 12f
-            irow.addView(bImp, lp(0, W, 1f))
-            val bHow = btn("How to get the model", btnBg, btnFg) {
-                dlg().setTitle(tr("How to get the model")).setMessage(if (Hub.lang() == "ur") tr("HOWTO_MODEL") else "1) On a computer install Python, then run: pip install torch typing_extensions numpy Pillow requests pytorch_lightning absl-py\n2) Download the Stable Diffusion v1-5 EMA-only checkpoint from Hugging Face.\n3) Get convert.py from Google's MediaPipe Image Generator guide (developers.google.com/edge/mediapipe) and run: python3 convert.py --ckpt_path <checkpoint> --output_path <folder>\n4) Put everything inside <folder> into one ZIP file, copy the ZIP to this phone (about 2 GB) and tap Import model.").setPositiveButton("OK", null).show()
-            }
-            bHow.textSize = 12f
-            irow.addView(bHow, lp(0, W, 1f))
-            if (imgInstalled && !Imagen.importing) {
-                val bDel = btn("Remove", btnBg, btnFg) {
-                    Thread {
-                        Imagen.remove()
-                        runOnUiThread { renderLibs() }
-                    }.start()
-                }
-                bDel.textSize = 12f
-                ic.addView(bDel, lp(W, W))
-            }
-            b.addView(ic, lp(M, W))
-            val d0 = View(this)
-            d0.setBackgroundColor(line)
-            b.addView(d0, lp(M, 1))
             for (l in Xlate.langs) {
                 if (l.code == "en") continue
                 val installed = have.contains(l.code)
@@ -3057,10 +2960,11 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun startDictation() {
-        dlg().setTitle(tr("Speak your message")).setItems(arrayOf("اردو", "English")) { _, w ->
+        val codes = arrayOf("ur-PK", "en-US", "hi-IN", "ar-SA")
+        dlg().setTitle(tr("Speak your message")).setItems(arrayOf("اردو", "English", "हिन्दी", "العربية")) { _, w ->
             val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, if (w == 0) "ur-PK" else "en-US")
+            i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, codes[w])
             try {
                 startActivityForResult(i, 33)
             } catch (e: Exception) {
@@ -4917,6 +4821,7 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Who is Albert Einstein" to "البرٹ آئن سٹائن کون ہے",
         "Speak" to "بول کر سنائیں",
         "Speak your message" to "اپنا پیغام بولیں",
         "Read aloud" to "بلند آواز سے پڑھیں",
