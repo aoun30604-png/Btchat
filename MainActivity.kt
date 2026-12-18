@@ -1564,7 +1564,7 @@ class MainActivity : Activity(), UiListener {
         pillBg.cornerRadius = dp(18).toFloat()
         pill.background = pillBg
         pill.elevation = dp(4).toFloat()
-        pill.setOnClickListener { showChat(Hub.AI_ID) }
+        pill.setOnClickListener { openAiAnimated(pill) }
         pressable(pill)
         val plp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(36), Gravity.START or Gravity.BOTTOM)
         plp.setMargins(dp(16), 0, 0, dp(22))
@@ -1602,7 +1602,10 @@ class MainActivity : Activity(), UiListener {
             }
         }
         lv.adapter = chatsAdapter
-        lv.setOnItemClickListener { _, _, pos, _ -> showChat(contactList[pos].peerId) }
+        lv.setOnItemClickListener { _, v, pos, _ ->
+            val pid = contactList[pos].peerId
+            if (pid == Hub.AI_ID) openAiAnimated(v) else showChat(pid)
+        }
         lv.setOnItemLongClickListener { _, _, pos, _ ->
             contactMenu(contactList[pos])
             true
@@ -2499,6 +2502,7 @@ class MainActivity : Activity(), UiListener {
         chatStatus?.text = when {
             c != null && c.blocked -> tr("blocked")
             on && System.currentTimeMillis() < typingUntil -> tr("typing...")
+            chatPeer == Hub.AI_ID && Hub.aiThinking -> tr("Thinking...")
             chatPeer == Hub.AI_ID -> tr("Offline assistant")
             on -> tr("online")
             mesh -> tr("online via network") + " \u2022 " + Hub.meshHops(chatPeer) + " " + tr("hops")
@@ -2520,6 +2524,11 @@ class MainActivity : Activity(), UiListener {
             for (x in all) {
                 if (x.text.lowercase().contains(f) || x.fileName.lowercase().contains(f)) chatMsgs.add(x)
             }
+        }
+        if (chatPeer == Hub.AI_ID && Hub.aiThinking && f.isEmpty()) {
+            val th = Msg(THINK_ID, false, "")
+            th.peerId = Hub.AI_ID
+            chatMsgs.add(th)
         }
         chatAdapter?.notifyDataSetChanged()
         updateChatStatus()
@@ -2569,7 +2578,96 @@ class MainActivity : Activity(), UiListener {
         return null
     }
 
+    private val THINK_ID = -777L
+    private var aiAnimating = false
+
+    private fun thinkingRow(): View {
+        val row = LinearLayout(this)
+        row.setPadding(dp(10), dp(5), dp(10), dp(1))
+        row.gravity = Gravity.START
+        val bubble = LinearLayout(this)
+        bubble.gravity = Gravity.CENTER_VERTICAL
+        bubble.background = bubbleShape(false, surface, false)
+        bubble.setPadding(dp(14), dp(10), dp(14), dp(10))
+        bubble.addView(label(tr("Thinking"), 14f, gray))
+        val dots = ArrayList<TextView>()
+        for (i in 0 until 3) {
+            val d = label("\u25CF", 11f, teal)
+            d.alpha = 0.25f
+            d.setPadding(dp(if (i == 0) 6 else 2), 0, 0, 0)
+            bubble.addView(d)
+            dots.add(d)
+        }
+        val anims = ArrayList<android.animation.ObjectAnimator>()
+        for (i in 0 until 3) {
+            val a = android.animation.ObjectAnimator.ofFloat(dots[i], "alpha", 0.25f, 1f, 0.25f)
+            a.duration = 900
+            a.repeatCount = android.animation.ValueAnimator.INFINITE
+            a.startDelay = (i * 200).toLong()
+            anims.add(a)
+        }
+        bubble.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                for (a in anims) a.start()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                for (a in anims) a.cancel()
+            }
+        })
+        row.addView(bubble)
+        return row
+    }
+
+    private fun openAiAnimated(from: View?) {
+        if (aiAnimating) return
+        aiAnimating = true
+        val root = FrameLayout(this)
+        root.isClickable = true
+        val d = dp(110)
+        val orb = View(this)
+        val g = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB")))
+        g.shape = GradientDrawable.OVAL
+        orb.background = g
+        root.addView(orb, FrameLayout.LayoutParams(d, d))
+        val tv = label("FSA AI", 20f, Color.WHITE)
+        tv.gravity = Gravity.CENTER
+        tv.setTypeface(null, Typeface.BOLD)
+        root.addView(tv, FrameLayout.LayoutParams(d, d))
+        frame.addView(root, FrameLayout.LayoutParams(M, M))
+        root.post {
+            val fl = IntArray(2)
+            frame.getLocationOnScreen(fl)
+            var cx = frame.width / 2f
+            var cy = frame.height / 2f
+            if (from != null) {
+                val ol = IntArray(2)
+                from.getLocationOnScreen(ol)
+                cx = ol[0] - fl[0] + from.width / 2f
+                cy = ol[1] - fl[1] + from.height / 2f
+            }
+            orb.x = cx - d / 2f
+            orb.y = cy - d / 2f
+            tv.x = orb.x
+            tv.y = orb.y
+            orb.scaleX = 0.2f
+            orb.scaleY = 0.2f
+            tv.alpha = 0f
+            val big = Math.max(frame.width, frame.height) * 2.4f / d
+            orb.animate().scaleX(big).scaleY(big).setDuration(420).setInterpolator(android.view.animation.AccelerateInterpolator(1.4f)).start()
+            tv.animate().alpha(1f).scaleX(1.25f).scaleY(1.25f).setDuration(260).start()
+            handler.postDelayed({
+                showChat(Hub.AI_ID)
+                root.animate().alpha(0f).setDuration(260).withEndAction {
+                    frame.removeView(root)
+                    aiAnimating = false
+                }.start()
+            }, 460)
+        }
+    }
+
     private fun bubbleRow(m: Msg, prev: Msg?): View {
+        if (m.id == THINK_ID) return thinkingRow()
         val newDay = prev == null || dayNum(prev.ts) != dayNum(m.ts)
         val grouped = prev != null && !newDay && prev.mine == m.mine
         val core = bubbleRowCore(m, grouped)
@@ -2968,7 +3066,9 @@ class MainActivity : Activity(), UiListener {
             try {
                 startActivityForResult(i, 33)
             } catch (e: Exception) {
-                toast("Voice typing is not available on this phone.")
+                toast("Speech service is missing on this phone. Use the microphone key on your keyboard.")
+                chatInput?.requestFocus()
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(chatInput, 0)
             }
         }.show()
     }
@@ -2986,6 +3086,7 @@ class MainActivity : Activity(), UiListener {
     }
 
     private fun msgMenu(m: Msg) {
+        if (m.id == THINK_ID) return
         val keys = ArrayList<String>()
         keys.add("Reply")
         if (m.peerId != Hub.AI_ID) keys.add("React")
@@ -4821,6 +4922,9 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Thinking" to "سوچ رہا ہے",
+        "Thinking..." to "سوچ رہا ہے...",
+        "Speech service is missing on this phone. Use the microphone key on your keyboard." to "اس فون میں آواز پہچاننے کی سروس نہیں۔ اپنے کی بورڈ کی مائیک والی کلید استعمال کریں۔",
         "Who is Albert Einstein" to "البرٹ آئن سٹائن کون ہے",
         "Speak" to "بول کر سنائیں",
         "Speak your message" to "اپنا پیغام بولیں",

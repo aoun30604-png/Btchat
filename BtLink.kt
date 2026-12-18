@@ -1756,8 +1756,10 @@ object Hub {
     }
 
     @Volatile var lastThing: Things.Thing? = null
+    @Volatile var aiThinking = false
 
     private fun aiPost(r: Msg) {
+        aiThinking = false
         db.saveMsg(r)
         if (ui?.isViewing(AI_ID) == true) markRead(AI_ID)
         else if (!flag("tower", false)) {
@@ -1808,6 +1810,8 @@ object Hub {
         Thread {
             try {
                 ui?.onTyping(AI_ID)
+                aiThinking = true
+                ui?.onMessagesChanged(AI_ID)
                 val low = text.trim().lowercase()
                 val rm = RomanUrdu.normalize(low)
                 val hasUrdu = text.any { it in '\u0600'..'\u06FF' }
@@ -1899,6 +1903,11 @@ object Hub {
                 }
                 aiText(out)
             } catch (_: Exception) {
+            } finally {
+                if (aiThinking) {
+                    aiThinking = false
+                    ui?.onMessagesChanged(AI_ID)
+                }
             }
         }.start()
     }
@@ -3697,6 +3706,87 @@ distance moon|چاند فاصلہ|The Moon is about 384,400 km from the Earth.|�
 largest country|بڑا ملک|Russia is the largest country by area.|رقبے کے لحاظ سے سب سے بڑا ملک روس ہے۔
 smallest country|چھوٹا ملک|Vatican City is the smallest country in the world.|دنیا کا سب سے چھوٹا ملک ویٹیکن سٹی ہے۔
 tallest building|بلند عمارت|The Burj Khalifa in Dubai is the tallest building at about 828 metres.|دبئی کا برج خلیفہ سب سے بلند عمارت ہے، اونچائی تقریباً 828 میٹر۔
+largest desert|بڑا صحرا|Antarctica is the largest desert overall, and the Sahara is the largest hot desert.|مجموعی طور پر سب سے بڑا صحرا انٹارکٹیکا ہے، اور گرم صحراؤں میں سب سے بڑا صحارا ہے۔
+largest lake|بڑی جھیل|The Caspian Sea is the largest lake by area; Lake Superior is the largest freshwater lake by area.|رقبے کے لحاظ سے سب سے بڑی جھیل بحیرہ کیسپین ہے، اور میٹھے پانی کی سب سے بڑی جھیل سپیریئر ہے۔
+deepest point ocean|سمندر گہرا|The Mariana Trench is the deepest point in the oceans, about 11,000 metres deep.|سمندر کا سب سے گہرا مقام ماریانا ٹرینچ ہے، گہرائی تقریباً 11,000 میٹر۔
+largest island|بڑا جزیرہ|Greenland is the largest island in the world.|دنیا کا سب سے بڑا جزیرہ گرین لینڈ ہے۔
+most populous country|آبادی زیادہ ملک|India and China are the two most populous countries, each with more than 1.4 billion people.|بھارت اور چین سب سے زیادہ آبادی والے ممالک ہیں، ہر ایک کی آبادی 1.4 ارب سے زیادہ ہے۔
+world population|دنیا آبادی|The world population passed 8 billion in 2022.|دنیا کی آبادی 2022 میں 8 ارب سے بڑھ گئی۔
+what atom|ایٹم|An atom is the smallest unit of an element, made of protons, neutrons and electrons.|ایٹم کسی عنصر کی سب سے چھوٹی اکائی ہے، جو پروٹون، نیوٹرون اور الیکٹرون سے بنتا ہے۔
+what dna|ڈی این اے|DNA is the molecule that carries the genetic instructions of living things.|ڈی این اے وہ سالمہ ہے جس میں جاندار چیزوں کی جینیاتی ہدایات ہوتی ہیں۔
+discovered gravity|کشش ثقل دریافت|Isaac Newton described the law of gravity in the 1600s.|آئزک نیوٹن نے 1600 کی دہائی میں قانونِ کششِ ثقل بیان کیا۔
+theory relativity|نظریہ اضافیت|The theory of relativity was developed by Albert Einstein.|نظریۂ اضافیت البرٹ آئن سٹائن نے پیش کیا۔
+unit electric current|برقی رو اکائی|Electric current is measured in amperes (amps).|برقی رو کو ایمپیئر (ایمپس) میں ناپا جاتا ہے۔
+speed sound|آواز رفتار|Sound travels at about 343 metres per second in air.|ہوا میں آواز کی رفتار تقریباً 343 میٹر فی سیکنڈ ہے۔
+vitamin d|وٹامن ڈی|Vitamin D is made by the skin in sunlight, and helps bones stay strong.|وٹامن ڈی جلد میں دھوپ سے بنتا ہے اور ہڈیوں کو مضبوط رکھتا ہے۔
+hottest planet|گرم سیارہ|Venus is the hottest planet.|سب سے گرم سیارہ زہرہ (Venus) ہے۔
+red planet|سرخ سیارہ|Mars is called the Red Planet.|مریخ کو سرخ سیارہ کہا جاتا ہے۔
+rainbow colors|قوس قزح رنگ|A rainbow has seven colors: red, orange, yellow, green, blue, indigo and violet.|قوسِ قزح کے سات رنگ ہیں: سرخ، نارنجی، پیلا، سبز، نیلا، گہرا نیلا اور بنفشی۔
+symbol oxygen|آکسیجن علامت|The chemical symbol of oxygen is O.|آکسیجن کی کیمیائی علامت O ہے۔
+symbol iron|لوہا علامت|The chemical symbol of iron is Fe.|لوہے کی کیمیائی علامت Fe ہے۔
+symbol silver|چاندی علامت|The chemical symbol of silver is Ag.|چاندی کی کیمیائی علامت Ag ہے۔
+what ram|ریم|RAM is the temporary memory a computer or phone uses while programs are running.|RAM وہ عارضی میموری ہے جو کمپیوٹر یا فون پروگرام چلاتے وقت استعمال کرتا ہے۔
+what cpu|سی پی یو|The CPU is the processor, the brain of a computer.|CPU کمپیوٹر کا پروسیسر یعنی اس کا دماغ ہے۔
+what bluetooth|بلوٹوتھ|Bluetooth is a short-range wireless technology, named after the Danish king Harald Bluetooth.|بلوٹوتھ کم فاصلے کی وائرلیس ٹیکنالوجی ہے، اس کا نام ڈنمارک کے بادشاہ ہیرالڈ بلوٹوتھ پر ہے۔
+what wifi|وائی فائی|Wi-Fi is a wireless technology that connects devices to the internet through a router.|وائی فائی وائرلیس ٹیکنالوجی ہے جو ڈیوائسز کو راؤٹر کے ذریعے انٹرنیٹ سے جوڑتی ہے۔
+what internet|انٹرنیٹ|The internet is a worldwide network of connected computers.|انٹرنیٹ دنیا بھر کے جڑے ہوئے کمپیوٹروں کا نیٹ ورک ہے۔
+what artificial intelligence|مصنوعی ذہانت|Artificial intelligence (AI) is software that can do tasks that normally need human intelligence.|مصنوعی ذہانت (AI) ایسا سافٹ ویئر ہے جو وہ کام کر سکے جن کے لیے عموماً انسانی ذہانت چاہیے۔
+founder microsoft|مائیکروسافٹ بانی|Microsoft was founded in 1975 by Bill Gates and Paul Allen.|مائیکروسافٹ 1975 میں بل گیٹس اور پال ایلن نے قائم کیا۔
+founder apple|ایپل بانی|Apple was founded in 1976 by Steve Jobs, Steve Wozniak and Ronald Wayne.|ایپل 1976 میں اسٹیو جابز، اسٹیو وزنیاک اور رونالڈ وین نے قائم کیا۔
+founder facebook|فیس بک بانی|Facebook was founded in 2004 by Mark Zuckerberg.|فیس بک 2004 میں مارک زکربرگ نے قائم کیا۔
+founder amazon|ایمیزون بانی|Amazon was founded in 1994 by Jeff Bezos.|ایمیزون 1994 میں جیف بیزوس نے قائم کیا۔
+what android|اینڈرائیڈ|Android is Google's mobile operating system, based on Linux.|اینڈرائیڈ گوگل کا موبائل آپریٹنگ سسٹم ہے جو لینکس پر مبنی ہے۔
+what github|گٹ ہب|GitHub is a website for storing and sharing code using Git.|گٹ ہب وہ ویب سائٹ ہے جہاں Git کے ذریعے کوڈ محفوظ اور شیئر کیا جاتا ہے۔
+what php|پی ایچ پی|PHP is a programming language mostly used to build websites on the server side.|PHP پروگرامنگ زبان ہے جو زیادہ تر سرور کی طرف ویب سائٹس بنانے میں استعمال ہوتی ہے۔
+what sql|ایس کیو ایل|SQL is a language used to store, read and change data in databases.|SQL وہ زبان ہے جس سے ڈیٹا بیس میں ڈیٹا محفوظ، پڑھا اور تبدیل کیا جاتا ہے۔
+how many prayers|کتنی نمازیں|Muslims pray five times a day: Fajr, Dhuhr, Asr, Maghrib and Isha.|مسلمان دن میں پانچ نمازیں پڑھتے ہیں: فجر، ظہر، عصر، مغرب اور عشاء۔
+fard rakats|فرض رکعات|Fard rakats: Fajr 2, Dhuhr 4, Asr 4, Maghrib 3, Isha 4. Witr is 3 rakats.|فرض رکعات: فجر 2، ظہر 4، عصر 4، مغرب 3، عشاء 4۔ وتر 3 رکعات ہیں۔
+zakat percent|زکوٰۃ فیصد|Zakat is 2.5 percent of savings that stay above the nisab for a year.|زکوٰۃ ان بچتوں کا ڈھائی فیصد ہے جو ایک سال تک نصاب سے اوپر رہیں۔
+hajj month|حج مہینہ|Hajj takes place in Dhul Hijjah, the 12th month of the Islamic calendar.|حج ذوالحجہ میں ہوتا ہے جو اسلامی سال کا بارہواں مہینہ ہے۔
+eid ul adha|عید الاضحی|Eid ul Adha is celebrated on 10 Dhul Hijjah.|عید الاضحیٰ 10 ذوالحجہ کو منائی جاتی ہے۔
+eid ul fitr|عید الفطر|Eid ul Fitr is celebrated on 1 Shawwal, after Ramadan.|عید الفطر رمضان کے بعد یکم شوال کو منائی جاتی ہے۔
+first caliph|پہلے خلیفہ|The first caliph of Islam was Abu Bakr (RA), followed by Umar, Uthman and Ali (RA).|اسلام کے پہلے خلیفہ حضرت ابوبکر صدیقؓ تھے، پھر حضرت عمرؓ، حضرت عثمانؓ اور حضرت علیؓ۔
+longest surah|لمبی سورت|The longest surah of the Quran is Al-Baqarah.|قرآن کی سب سے لمبی سورت سورۃ البقرہ ہے۔
+shortest surah|چھوٹی سورت|The shortest surah of the Quran is Al-Kawthar.|قرآن کی سب سے چھوٹی سورت سورۃ الکوثر ہے۔
+capital punjab|پنجاب دارالحکومت|The capital of Punjab (Pakistan) is Lahore.|پنجاب کا دارالحکومت لاہور ہے۔
+capital sindh|سندھ دارالحکومت|The capital of Sindh is Karachi.|سندھ کا دارالحکومت کراچی ہے۔
+capital khyber pakhtunkhwa|خیبر پختونخوا دارالحکومت|The capital of Khyber Pakhtunkhwa is Peshawar.|خیبر پختونخوا کا دارالحکومت پشاور ہے۔
+capital balochistan|بلوچستان دارالحکومت|The capital of Balochistan is Quetta.|بلوچستان کا دارالحکومت کوئٹہ ہے۔
+area pakistan|پاکستان رقبہ|Pakistan covers about 881,913 square kilometres.|پاکستان کا رقبہ تقریباً 881,913 مربع کلومیٹر ہے۔
+jinnah born|جناح پیدائش|Quaid-e-Azam was born on 25 December 1876 in Karachi and died on 11 September 1948.|قائداعظم 25 دسمبر 1876 کو کراچی میں پیدا ہوئے اور 11 ستمبر 1948 کو وفات پائی۔
+iqbal born|اقبال پیدائش|Allama Iqbal was born on 9 November 1877 in Sialkot and died on 21 April 1938.|علامہ اقبال 9 نومبر 1877 کو سیالکوٹ میں پیدا ہوئے اور 21 اپریل 1938 کو وفات پائی۔
+constitution pakistan|پاکستان آئین|Pakistan's current constitution was adopted in 1973.|پاکستان کا موجودہ آئین 1973 میں نافذ ہوا۔
+flag pakistan|پاکستان پرچم|The Pakistani flag is green with a white stripe, a crescent and a star. The white stripe stands for minorities.|پاکستان کا پرچم سبز ہے جس میں سفید پٹی، چاند اور ستارہ ہے۔ سفید پٹی اقلیتوں کی علامت ہے۔
+mohenjo daro|موہنجو داڑو|Mohenjo-daro is an ancient Indus Valley city in Sindh, built about 2500 BCE.|موہنجو داڑو سندھ میں وادیٔ سندھ کا قدیم شہر ہے جو تقریباً 2500 قبل مسیح میں بنا۔
+khewra salt mine|کھیوڑہ نمک کان|The Khewra Salt Mine in Punjab is one of the largest salt mines in the world.|پنجاب کی کھیوڑہ نمک کی کان دنیا کی بڑی کانوں میں سے ایک ہے۔
+tarbela dam|تربیلا ڈیم|Tarbela Dam on the Indus is one of the largest earth-filled dams in the world.|دریائے سندھ پر تربیلا ڈیم دنیا کے بڑے مٹی سے بھرے ڈیموں میں سے ایک ہے۔
+mughal empire founder|مغل سلطنت بانی|The Mughal Empire was founded by Babur in 1526.|مغل سلطنت کی بنیاد بابر نے 1526 میں رکھی۔
+taj mahal|تاج محل|The Taj Mahal was built by Emperor Shah Jahan and completed around 1653.|تاج محل شہنشاہ شاہ جہاں نے بنوایا اور تقریباً 1653 میں مکمل ہوا۔
+berlin wall|دیوار برلن|The Berlin Wall fell in 1989.|دیوارِ برلن 1989 میں گرائی گئی۔
+titanic sank|ٹائی ٹینک|The Titanic sank in 1912.|ٹائی ٹینک 1912 میں ڈوبا۔
+columbus reached|کولمبس|Christopher Columbus reached the Americas in 1492.|کرسٹوفر کولمبس 1492 میں امریکہ پہنچا۔
+american independence|امریکہ آزادی|The United States declared independence in 1776.|امریکہ نے 1776 میں آزادی کا اعلان کیا۔
+days week|ہفتے دن|A week has 7 days.|ایک ہفتے میں 7 دن ہوتے ہیں۔
+months year|سال مہینے|A year has 12 months.|ایک سال میں 12 مہینے ہوتے ہیں۔
+minutes hour|گھنٹے منٹ|An hour has 60 minutes, and a day has 24 hours.|ایک گھنٹے میں 60 منٹ اور ایک دن میں 24 گھنٹے ہوتے ہیں۔
+letters english alphabet|انگریزی حروف تہجی|The English alphabet has 26 letters.|انگریزی حروفِ تہجی میں 26 حروف ہیں۔
+most spoken language|زبان زیادہ بولی|Mandarin Chinese has the most native speakers, and English is the most widely spoken language overall.|سب سے زیادہ مادری زبان والے چینی (مینڈرن) بولتے ہیں، اور مجموعی طور پر انگریزی سب سے زیادہ پھیلی ہوئی زبان ہے۔
+largest bird|بڑا پرندہ|The ostrich is the largest bird.|سب سے بڑا پرندہ شتر مرغ ہے۔
+smallest bird|چھوٹا پرندہ|The bee hummingbird is the smallest bird.|سب سے چھوٹا پرندہ بی ہمنگ برڈ ہے۔
+first modern olympics|اولمپکس پہلے|The first modern Olympic Games were held in Athens in 1896, and the Olympics happen every four years.|جدید اولمپکس کا پہلا مقابلہ 1896 میں ایتھنز میں ہوا، اور اولمپکس ہر چار سال بعد ہوتے ہیں۔
+world cup 2022|ورلڈ کپ 2022|Argentina won the 2022 FIFA World Cup in Qatar.|ارجنٹائن نے قطر میں 2022 کا فیفا ورلڈ کپ جیتا۔
+players football team|فٹ بال کھلاڑی|A football team has 11 players on the field.|فٹ بال ٹیم کے میدان میں 11 کھلاڑی ہوتے ہیں۔
+overs odi|ون ڈے اوورز|An ODI cricket match has 50 overs per side, and a T20 match has 20 overs.|ون ڈے کرکٹ میچ میں ہر ٹیم کے 50 اوور ہوتے ہیں، اور ٹی ٹوئنٹی میں 20۔
+chess pieces|شطرنج مہرے|In chess each player has 16 pieces, and the board has 64 squares.|شطرنج میں ہر کھلاڑی کے 16 مہرے ہوتے ہیں اور بورڈ پر 64 خانے ہوتے ہیں۔
+currency usa|امریکہ کرنسی|The currency of the USA is the US dollar.|امریکہ کی کرنسی امریکی ڈالر ہے۔
+currency saudi arabia|سعودی عرب کرنسی|The currency of Saudi Arabia is the riyal.|سعودی عرب کی کرنسی ریال ہے۔
+currency uae|امارات کرنسی|The currency of the UAE is the dirham.|متحدہ عرب امارات کی کرنسی درہم ہے۔
+currency india|بھارت کرنسی|The currency of India is the Indian rupee.|بھارت کی کرنسی بھارتی روپیہ ہے۔
+currency japan|جاپان کرنسی|The currency of Japan is the yen.|جاپان کی کرنسی ین ہے۔
+currency china|چین کرنسی|The currency of China is the yuan (renminbi).|چین کی کرنسی یوآن (رینمنبی) ہے۔
+currency turkey|ترکی کرنسی|The currency of Turkey is the Turkish lira.|ترکی کی کرنسی ترک لیرا ہے۔
+currency britain|برطانیہ کرنسی|The currency of the United Kingdom is the pound sterling.|برطانیہ کی کرنسی پاؤنڈ سٹرلنگ ہے۔
+tallest waterfall|بلند آبشار|Angel Falls in Venezuela is the tallest waterfall, about 979 metres high.|وینزویلا کی اینجل فالز سب سے بلند آبشار ہے، اونچائی تقریباً 979 میٹر۔
 """.trimIndent()
 
     private fun capRows(): List<List<String>> = CAP.lines().map { it.split("|") }.filter { it.size == 4 }
