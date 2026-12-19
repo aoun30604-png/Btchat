@@ -366,6 +366,233 @@ class PulseRings(ctx: Context, private val active: Boolean) : View(ctx) {
 }
 
 /** Opening animation: Bluetooth messages between two chats + a plane flying around the world. */
+class AiIntroView(ctx: Context) : View(ctx) {
+    var progress = 0f
+    var title = "FSA AI"
+    var subtitle = ""
+    private val d = ctx.resources.displayMetrics.density
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rnd = java.util.Random(11)
+    private val starX = FloatArray(70) { rnd.nextFloat() }
+    private val starY = FloatArray(70) { rnd.nextFloat() }
+    private val starP = FloatArray(70) { rnd.nextFloat() * 6.283f }
+    private val n = 26
+    private val pkAng = FloatArray(n) { it * 6.2832f / n + rnd.nextFloat() * 0.18f }
+    private val pkDelay = FloatArray(n) { 0.03f + it * 0.021f }
+    private val pkCurve = FloatArray(n) { (rnd.nextFloat() - 0.5f) * 1.7f }
+    private val glyph = arrayOf(
+        "\uD83C\uDF0D", "\uD83D\uDCDA", "\uD83D\uDD2C", "\uD83D\uDD4C", "\uD83D\uDCA1", "\uD83E\uDDE0", "\uD83D\uDCF0",
+        "\uD83D\uDDFA\uFE0F", "\u26BD", "\uD83C\uDF93", "\uD83E\uDDEC", "\uD83D\uDE80", "\uD83D\uDCE1"
+    )
+    private val tint = intArrayOf(0xFF7DD3FC.toInt(), 0xFFA78BFA.toInt(), 0xFFFCD34D.toInt(), 0xFF6EE7B7.toInt())
+    private val dur = 0.4f
+
+    private fun eio(t: Float): Float {
+        return if (t < 0.5f) 4f * t * t * t else {
+            val u = -2f * t + 2f
+            1f - u * u * u / 2f
+        }
+    }
+
+    private fun eo(t: Float): Float {
+        val u = 1f - t
+        return 1f - u * u * u
+    }
+
+    private fun sn(x: Float): Float = Math.sin(x.toDouble()).toFloat()
+    private fun cs(x: Float): Float = Math.cos(x.toDouble()).toFloat()
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val t = progress
+        val cx = w / 2f
+        val cy = h * 0.44f
+        val base = Math.min(w, h)
+        val zoom = if (t > 0.78f) (t - 0.78f) / 0.22f else 0f
+        val zz = zoom * zoom
+        val R = base * 0.17f * (1f + zz * 9f)
+        val appear = Math.min(1f, t * 5f)
+
+        // night sky
+        p.reset()
+        p.isAntiAlias = true
+        p.shader = RadialGradient(cx, cy, Math.max(w, h) * 0.8f, intArrayOf(0xFF1B1F4B.toInt(), 0xFF070B1A.toInt(), 0xFF02030A.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        p.alpha = (255 * appear).toInt()
+        c.drawRect(0f, 0f, w, h, p)
+        p.shader = null
+        for (i in starX.indices) {
+            p.color = Color.WHITE
+            p.alpha = ((60f + 120f * (0.5f + 0.5f * sn(t * 14f + starP[i]))) * appear * (1f - zoom)).toInt().coerceIn(0, 255)
+            c.drawCircle(starX[i] * w, starY[i] * h, d * (0.6f + (i % 3) * 0.5f), p)
+        }
+
+        // energy from arriving data
+        var energy = 0f
+        for (i in 0 until n) {
+            val ta = pkDelay[i] + dur
+            energy += Math.max(0f, 1f - Math.abs(t - ta) / 0.07f) * 0.05f
+        }
+
+        // glow around the globe
+        p.shader = RadialGradient(cx, cy, R * (2.3f + energy * 2f), intArrayOf(0xAA7C3AED.toInt(), 0x552563EB, 0x002563EB), floatArrayOf(0.35f, 0.7f, 1f), Shader.TileMode.CLAMP)
+        p.alpha = (255 * appear * (1f - zoom)).toInt().coerceIn(0, 255)
+        c.drawCircle(cx, cy, R * (2.3f + energy * 2f), p)
+
+        // sphere
+        p.shader = RadialGradient(cx - R * 0.35f, cy - R * 0.4f, R * 1.6f, intArrayOf(0xFFB8A4FF.toInt(), 0xFF4C1D95.toInt(), 0xFF0B1030.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        p.alpha = (255 * appear * (1f - zoom * 0.6f)).toInt().coerceIn(0, 255)
+        c.drawCircle(cx, cy, R, p)
+        p.shader = null
+
+        // rotating globe lines
+        val spin = 6.2832f * 2.5f * eo(Math.min(1f, t / 0.8f))
+        val tilt = 0.38f
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = d * 1.2f
+        p.color = 0xFF67E8F9.toInt()
+        val steps = 40
+        for (mi in 0 until 10) {
+            val lon0 = mi * 6.2832f / 10f + spin
+            var px = 0f
+            var py = 0f
+            var pz = -1f
+            for (s in 0..steps) {
+                val lat = -1.5708f + 3.1416f * s / steps
+                val x3 = cs(lat) * sn(lon0)
+                val y3 = sn(lat)
+                val z3 = cs(lat) * cs(lon0)
+                val yy = y3 * cs(tilt) - z3 * sn(tilt)
+                val zz3 = y3 * sn(tilt) + z3 * cs(tilt)
+                val sx = cx + R * x3
+                val sy = cy - R * yy
+                if (s > 0 && pz > 0f && zz3 > 0f) {
+                    p.alpha = (140f * Math.min(pz, zz3) * appear * (1f - zoom)).toInt().coerceIn(0, 255)
+                    c.drawLine(px, py, sx, sy, p)
+                }
+                px = sx
+                py = sy
+                pz = zz3
+            }
+        }
+        for (li in -2..2) {
+            val lat = li * 0.5f
+            var px = 0f
+            var py = 0f
+            var pz = -1f
+            for (s in 0..steps) {
+                val lon = 6.2832f * s / steps + spin
+                val x3 = cs(lat) * sn(lon)
+                val y3 = sn(lat)
+                val z3 = cs(lat) * cs(lon)
+                val yy = y3 * cs(tilt) - z3 * sn(tilt)
+                val zz3 = y3 * sn(tilt) + z3 * cs(tilt)
+                val sx = cx + R * x3
+                val sy = cy - R * yy
+                if (s > 0 && pz > 0f && zz3 > 0f) {
+                    p.alpha = (110f * Math.min(pz, zz3) * appear * (1f - zoom)).toInt().coerceIn(0, 255)
+                    c.drawLine(px, py, sx, sy, p)
+                }
+                px = sx
+                py = sy
+                pz = zz3
+            }
+        }
+        // rim
+        p.strokeWidth = d * 2f
+        p.color = 0xFFA5F3FC.toInt()
+        p.alpha = (90f * appear * (1f - zoom)).toInt().coerceIn(0, 255)
+        c.drawCircle(cx, cy, R, p)
+        p.style = Paint.Style.FILL
+
+        // data flying in from all around the world
+        val rm = Math.max(w, h) * 0.62f
+        for (i in 0 until n) {
+            val u = ((t - pkDelay[i]) / dur).coerceIn(0f, 1f)
+            if (u <= 0f) continue
+            val e = eio(u)
+            val ang = pkAng[i]
+            val sxp = cx + cs(ang) * rm
+            val syp = cy + sn(ang) * rm
+            val tx = cx + cs(ang) * R * 0.97f
+            val ty = cy + sn(ang) * R * 0.97f
+            val mx = (sxp + tx) / 2f - sn(ang) * pkCurve[i] * rm * 0.5f
+            val my = (syp + ty) / 2f + cs(ang) * pkCurve[i] * rm * 0.5f
+            val col = tint[i % tint.size]
+            for (k in 9 downTo 0) {
+                val ek = Math.max(0f, e - k * 0.03f)
+                val a1 = (1f - ek)
+                val bx = a1 * a1 * sxp + 2f * a1 * ek * mx + ek * ek * tx
+                val by = a1 * a1 * syp + 2f * a1 * ek * my + ek * ek * ty
+                p.color = col
+                p.alpha = (230f * (1f - k / 10f) * (1f - zoom) * (if (u > 0.96f) 0f else 1f)).toInt().coerceIn(0, 255)
+                c.drawCircle(bx, by, d * (4.2f - k * 0.3f) * (1f - e * 0.4f), p)
+            }
+            val a1 = 1f - e
+            val hx = a1 * a1 * sxp + 2f * a1 * e * mx + e * e * tx
+            val hy = a1 * a1 * syp + 2f * a1 * e * my + e * e * ty
+            if (u < 0.96f) {
+                p.color = col
+                p.alpha = (50f * (1f - zoom)).toInt()
+                c.drawCircle(hx, hy, d * 13f, p)
+                p.alpha = (110f * (1f - zoom)).toInt()
+                c.drawCircle(hx, hy, d * 7.5f, p)
+                p.color = Color.WHITE
+                p.alpha = (255f * (1f - zoom)).toInt()
+                c.drawCircle(hx, hy, d * 3.4f, p)
+                if (i % 2 == 0) {
+                    p.textSize = d * 20f * (1f - e * 0.45f)
+                    p.textAlign = Paint.Align.CENTER
+                    p.color = Color.WHITE
+                    p.alpha = (255f * (1f - zoom)).toInt()
+                    c.drawText(glyph[(i / 2) % glyph.size], hx, hy - d * 10f, p)
+                }
+            }
+            // ripple where the data lands
+            val rp = (t - (pkDelay[i] + dur)) / 0.12f
+            if (rp in 0f..1f) {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = d * 2f
+                p.color = col
+                p.alpha = (200f * (1f - rp) * (1f - zoom)).toInt().coerceIn(0, 255)
+                c.drawCircle(tx, ty, d * 4f + d * 30f * rp, p)
+                p.style = Paint.Style.FILL
+            }
+        }
+
+        // shock wave as the globe opens up
+        if (zoom > 0f && zoom < 0.7f) {
+            val sp = zoom / 0.7f
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = d * 3f
+            p.color = 0xFFC4B5FD.toInt()
+            p.alpha = (200f * (1f - sp)).toInt().coerceIn(0, 255)
+            c.drawCircle(cx, cy, R + base * 0.9f * sp, p)
+            p.style = Paint.Style.FILL
+        }
+
+        // name
+        val ta = ((t - 0.22f) / 0.2f).coerceIn(0f, 1f) * (1f - Math.min(1f, zoom * 3f))
+        if (ta > 0f) {
+            p.textAlign = Paint.Align.CENTER
+            p.typeface = Typeface.DEFAULT_BOLD
+            p.letterSpacing = 0.22f
+            p.textSize = d * 30f
+            p.color = Color.WHITE
+            p.setShadowLayer(d * 14f, 0f, 0f, 0xFF7C3AED.toInt())
+            p.alpha = (255f * ta).toInt()
+            c.drawText(title, cx, cy + R * 2.15f + d * 30f, p)
+            p.clearShadowLayer()
+            p.letterSpacing = 0f
+            p.typeface = Typeface.DEFAULT
+            p.textSize = d * 14f
+            p.color = 0xFFC7D2FE.toInt()
+            p.alpha = (230f * ta).toInt()
+            c.drawText(subtitle, cx, cy + R * 2.15f + d * 56f, p)
+        }
+    }
+}
+
 class IconBtn(ctx: Context, private val kind: Int) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun onDraw(c: Canvas) {
@@ -785,6 +1012,20 @@ class MainActivity : Activity(), UiListener {
         y.add(java.util.Calendar.DAY_OF_YEAR, -1)
         if (d == dayNum(y.timeInMillis)) return tr("Yesterday")
         return java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(ts))
+    }
+
+    private fun pillGrad(c1: String, c2: String): GradientDrawable {
+        val g = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor(c1), Color.parseColor(c2)))
+        g.cornerRadius = dp(18).toFloat()
+        return g
+    }
+
+    private fun outlinePill(fill: Int, stroke: Int, radius: Int = 18): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(fill)
+        g.cornerRadius = dp(radius).toFloat()
+        g.setStroke(dp(1), stroke)
+        return g
     }
 
     private fun bubbleShape(mine: Boolean, color: Int, grouped: Boolean): GradientDrawable {
@@ -2198,9 +2439,17 @@ class MainActivity : Activity(), UiListener {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(pageBg)
+        if (peer == Hub.AI_ID) {
+            root.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                if (dark) intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#111A33")) else intArrayOf(Color.parseColor("#F5F3FF"), Color.parseColor("#EEF6FF")))
+        }
 
         val header = LinearLayout(this)
         header.setBackgroundColor(teal)
+        header.elevation = dp(4).toFloat()
+        if (peer == Hub.AI_ID) {
+            header.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#5B21B6"), Color.parseColor("#1D4ED8")))
+        }
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(dp(8), dp(10), dp(12), dp(10))
         header.addView(label(backArrow(), 24f, Color.WHITE).apply {
@@ -2337,11 +2586,11 @@ class MainActivity : Activity(), UiListener {
         if (peer == Hub.AI_ID) {
             val hs = android.widget.HorizontalScrollView(this)
             hs.isHorizontalScrollBarEnabled = false
-            hs.setBackgroundColor(surface)
+            hs.setBackgroundColor(Color.TRANSPARENT)
             val chips = LinearLayout(this)
             chips.setPadding(dp(8), dp(6), dp(8), dp(4))
             val libChip = label("\uD83D\uDCDA " + tr("Libraries"), 13f, Color.WHITE)
-            libChip.background = rounded(Color.parseColor("#7C3AED"), 18)
+            libChip.background = pillGrad("#7C3AED", "#4F46E5")
             libChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             libChip.setOnClickListener { showLibraries() }
             chips.addView(libChip, lp(W, W).apply { rightMargin = dp(8) })
@@ -2349,7 +2598,7 @@ class MainActivity : Activity(), UiListener {
             val speakChip = label("", 13f, Color.WHITE)
             val setSpeakLabel = { speakChip.text = "\uD83D\uDD0A " + tr("Read aloud") + ": " + tr(if (autoSpeak) "On" else "Off") }
             setSpeakLabel()
-            speakChip.background = rounded(Color.parseColor("#2563EB"), 18)
+            speakChip.background = pillGrad("#2563EB", "#0EA5E9")
             speakChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             speakChip.setOnClickListener {
                 autoSpeak = !autoSpeak
@@ -2361,7 +2610,7 @@ class MainActivity : Activity(), UiListener {
             val netChip = label("", 13f, Color.WHITE)
             val setNetLabel = { netChip.text = "\uD83C\uDF10 " + tr("Online AI") + ": " + tr(if (Hub.flag("online_ai", true)) "On" else "Off") }
             setNetLabel()
-            netChip.background = rounded(Color.parseColor("#0F766E"), 18)
+            netChip.background = pillGrad("#0D9488", "#0EA5E9")
             netChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             netChip.setOnClickListener {
                 Hub.setFlag("online_ai", !Hub.flag("online_ai", true))
@@ -2369,8 +2618,9 @@ class MainActivity : Activity(), UiListener {
             }
             chips.addView(netChip, lp(W, W).apply { rightMargin = dp(8) })
             for (s in arrayOf("Help", "Internet status", "Why is the sky blue", "Explain how Wi-Fi works", "What time is it", "Capital of Pakistan", "pakistan ki capital kya hai", "Who is Albert Einstein", "Tell me a joke", "15% of 200", "translate to urdu: Good morning")) {
-                val chip = label(s, 13f, btnFg)
-                chip.background = rippleRounded(btnBg, 18)
+                val chip = label(s, 13f, if (dark) Color.parseColor("#C4B5FD") else Color.parseColor("#5B21B6"))
+                chip.background = outlinePill(surface, if (dark) Color.parseColor("#5B21B6") else Color.parseColor("#DDD6FE"))
+                chip.elevation = dp(1).toFloat()
                 chip.setPadding(dp(14), dp(7), dp(14), dp(7))
                 chip.setOnClickListener { Hub.sendText(peer, s) }
                 chips.addView(chip, lp(W, W).apply { rightMargin = dp(8) })
@@ -2381,6 +2631,7 @@ class MainActivity : Activity(), UiListener {
 
         val bar = LinearLayout(this)
         bar.setBackgroundColor(surface)
+        bar.elevation = dp(10).toFloat()
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(10), dp(8), dp(10), dp(8))
         val attach = iconBtn(4, pageBg, ink) { showAttachMenu() }
@@ -2391,7 +2642,7 @@ class MainActivity : Activity(), UiListener {
         input.setHintTextColor(gray)
         input.isSingleLine = true
         input.imeOptions = EditorInfo.IME_ACTION_SEND
-        input.background = rounded(pageBg, 22)
+        input.background = outlinePill(if (dark) Color.parseColor("#0F172A") else Color.parseColor("#F8FAFC"), line, 22)
         input.setPadding(dp(16), dp(10), dp(16), dp(10))
         input.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -2405,7 +2656,8 @@ class MainActivity : Activity(), UiListener {
         bar.addView(input, lp(0, W, 1f))
         val actionGlyph = GlyphView(this, 2)
         val action = FrameLayout(this)
-        action.background = circle(teal)
+        action.background = if (peer == Hub.AI_ID) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB"))).apply { shape = GradientDrawable.OVAL } else circle(teal)
+        action.elevation = dp(3).toFloat()
         action.addView(actionGlyph, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         action.setOnClickListener {
             if (input.text.toString().trim().isEmpty()) {
@@ -2650,132 +2902,39 @@ class MainActivity : Activity(), UiListener {
         return 1f + c3 * u * u * u + c1 * u * u
     }
 
-    /** FSA AI spins up, pulls in knowledge from all around the world, then opens the chat. */
+    /** A spinning globe pulls in knowledge from all around the world, then FSA AI opens. Tap to skip. */
     private fun openAiAnimated(from: View?) {
         if (aiAnimating) return
         aiAnimating = true
-        val root = FrameLayout(this)
-        root.isClickable = true
-        val dim = View(this)
-        dim.setBackgroundColor(Color.parseColor("#F2070B1A"))
-        dim.alpha = 0f
-        root.addView(dim, FrameLayout.LayoutParams(M, M))
-        val d = dp(120)
-        val ringSize = d + dp(44)
-        val ring = View(this)
-        val rg = GradientDrawable()
-        rg.shape = GradientDrawable.OVAL
-        rg.setColor(Color.TRANSPARENT)
-        rg.setStroke(dp(3), Color.parseColor("#7DD3FC"))
-        ring.background = rg
-        root.addView(ring, FrameLayout.LayoutParams(ringSize, ringSize))
-        val orb = View(this)
-        val g = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB")))
-        g.shape = GradientDrawable.OVAL
-        orb.background = g
-        root.addView(orb, FrameLayout.LayoutParams(d, d))
-        val tv = label("FSA AI", 20f, Color.WHITE)
-        tv.gravity = Gravity.CENTER
-        tv.setTypeface(null, Typeface.BOLD)
-        root.addView(tv, FrameLayout.LayoutParams(d, d))
-        val emojis = arrayOf(
-            "\uD83C\uDF0D", "\uD83D\uDCDA", "\uD83D\uDD2C", "\uD83D\uDD4C", "\uD83D\uDCA1", "\uD83E\uDDE0", "\uD83D\uDCF0",
-            "\uD83D\uDDFA\uFE0F", "\u26BD", "\uD83C\uDF93", "\uD83E\uDDEC", "\uD83D\uDE80", "\uD83D\uDCE1", "\u2601\uFE0F"
-        )
-        val cs = dp(32)
-        val chips = ArrayList<TextView>()
-        for (em in emojis) {
-            val c = label(em, 24f, Color.WHITE)
-            c.gravity = Gravity.CENTER
-            c.alpha = 0f
-            root.addView(c, FrameLayout.LayoutParams(cs, cs))
-            chips.add(c)
-        }
-        frame.addView(root, FrameLayout.LayoutParams(M, M))
-        root.post {
-            val fw = frame.width.toFloat()
-            val fh = frame.height.toFloat()
-            val cx = fw / 2f
-            val cy = fh / 2f
-            var sx = cx
-            var sy = cy
-            if (from != null) {
-                val fl = IntArray(2)
-                frame.getLocationOnScreen(fl)
-                val ol = IntArray(2)
-                from.getLocationOnScreen(ol)
-                sx = ol[0] - fl[0] + from.width / 2f
-                sy = ol[1] - fl[1] + from.height / 2f
+        val iv = AiIntroView(this)
+        iv.title = "FSA AI"
+        iv.subtitle = tr("Gathering knowledge from around the world...")
+        iv.isClickable = true
+        frame.addView(iv, FrameLayout.LayoutParams(M, M))
+        var opened = false
+        val anim = android.animation.ValueAnimator.ofFloat(0f, 1f)
+        anim.duration = 2800
+        anim.interpolator = android.view.animation.LinearInterpolator()
+        anim.addUpdateListener { va ->
+            val t = va.animatedFraction
+            iv.progress = t
+            iv.alpha = if (t > 0.93f) 1f - (t - 0.93f) / 0.07f else 1f
+            iv.invalidate()
+            if (t > 0.88f && !opened) {
+                opened = true
+                showChat(Hub.AI_ID)
             }
-            val n = chips.size
-            val rnd = java.util.Random(7)
-            val a0 = DoubleArray(n) { it * 2.0 * Math.PI / n }
-            val r0 = FloatArray(n) { Math.min(fw, fh) * (0.55f + 0.35f * rnd.nextFloat()) }
-            val delay = FloatArray(n) { 0.03f + it * 0.032f }
-            val big = Math.max(fw, fh) * 2.8f / d
-            var opened = false
-            val anim = android.animation.ValueAnimator.ofFloat(0f, 1f)
-            anim.duration = 1900
-            anim.interpolator = android.view.animation.LinearInterpolator()
-            anim.addUpdateListener { va ->
-                val t = va.animatedFraction
-                val fade = if (t > 0.93f) 1f - (t - 0.93f) / 0.07f else 1f
-                root.alpha = fade
-                dim.alpha = Math.min(1f, t * 4f)
-                val mv = easeOut(Math.min(1f, t / 0.2f))
-                val ox = sx + (cx - sx) * mv
-                val oy = sy + (cy - sy) * mv
-                var pulse = 1f
-                for (i in 0 until n) {
-                    val p = ((t - delay[i]) / 0.5f).coerceIn(0f, 1f)
-                    val e = easeInOut(p)
-                    val ang = a0[i] + e * 2.4 * Math.PI
-                    val rr = r0[i] * (1f - e)
-                    val px = cx + (rr * Math.cos(ang)).toFloat()
-                    val py = cy + (rr * Math.sin(ang)).toFloat()
-                    val c = chips[i]
-                    c.x = px - cs / 2f
-                    c.y = py - cs / 2f
-                    c.alpha = Math.min(1f, p * 5f) * (1f - Math.max(0f, (p - 0.92f) * 12.5f))
-                    val s = 0.5f + 0.9f * (1f - e)
-                    c.scaleX = s
-                    c.scaleY = s
-                    if (p > 0.9f && p < 1f) pulse += 0.012f
-                }
-                val appear = easeOutBack(Math.min(1f, t / 0.2f))
-                val expand = if (t > 0.72f) (t - 0.72f) / 0.28f else 0f
-                val sc = appear * pulse + (big - 1f) * expand * expand
-                orb.x = ox - d / 2f
-                orb.y = oy - d / 2f
-                orb.scaleX = sc
-                orb.scaleY = sc
-                orb.rotation = 720f * easeOut(Math.min(1f, t / 0.72f))
-                tv.x = orb.x
-                tv.y = orb.y
-                val ts = Math.min(sc, 1.4f)
-                tv.scaleX = ts
-                tv.scaleY = ts
-                tv.rotation = orb.rotation
-                tv.alpha = Math.max(0f, 1f - expand * 3f)
-                ring.x = ox - ringSize / 2f
-                ring.y = oy - ringSize / 2f
-                ring.rotation = -360f * t
-                ring.scaleX = appear
-                ring.scaleY = appear
-                ring.alpha = Math.max(0f, 1f - expand * 2f)
-                if (t > 0.86f && !opened) {
-                    opened = true
-                    showChat(Hub.AI_ID)
-                }
-            }
-            anim.addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    frame.removeView(root)
-                    aiAnimating = false
-                }
-            })
-            anim.start()
         }
+        anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) {
+                frame.removeView(iv)
+                aiAnimating = false
+            }
+        })
+        iv.setOnClickListener {
+            if (anim.animatedFraction < 0.8f) anim.currentPlayTime = (anim.duration * 0.8f).toLong()
+        }
+        anim.start()
     }
 
     private fun bubbleRow(m: Msg, prev: Msg?): View {
@@ -5058,6 +5217,7 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Gathering knowledge from around the world..." to "پوری دنیا سے علم جمع ہو رہا ہے...",
         "Searching the internet" to "انٹرنیٹ پر ڈھونڈ رہا ہے",
         "Searching the internet..." to "انٹرنیٹ پر ڈھونڈ رہا ہے...",
         "Learning from the internet..." to "انٹرنیٹ سے سیکھ رہا ہے...",
