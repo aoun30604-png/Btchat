@@ -1709,10 +1709,15 @@ object Hub {
             val ql = q.lowercase()
             val al = a.lowercase()
             var sc = 0
+            var keyHits = 0
             for (w in ws) {
-                if (ql.contains(w)) sc += 3
+                if (ql.contains(w)) {
+                    sc += 3
+                    keyHits++
+                }
                 if (al.contains(w)) sc += 1
             }
+            if (keyHits < minOf(2, ws.size)) continue
             if (sc > bestScore) {
                 bestScore = sc
                 best = a
@@ -1872,8 +1877,10 @@ object Hub {
                 val ql = q.lowercase()
                 val tokens = ql.split(Regex("[^a-z]+")).toSet()
                 var ansUr = engUr
-                var ans: String? = FsaAi.tryAnswer(q, if (engUr) "ur" else "en", app) { kbBest(it) }
-                if (ans == null) ans = Kb2.answer(ql, q, engUr)
+                var inUserLang = false
+                var fromNet = false
+                var ans: String? = Kb2.answer(ql, q, engUr)
+                if (ans == null) ans = FsaAi.tryAnswer(q, if (engUr) "ur" else "en", app) { kbBest(it) }
                 if (ans == null) {
                     var th = Things.find(ql)
                     if (th == null && (tokens.contains("it") || tokens.contains("this") || tokens.contains("that") || tokens.contains("its") || ql.contains("اس") || ql.contains("یہ"))) th = lastThing
@@ -1882,25 +1889,45 @@ object Hub {
                         ans = Things.answer(th, ql, engUr)
                     }
                 }
-                if (ans == null) {
-                    val wl = if (hasUrdu && userLang == "ur") "ur" else "en"
-                    val w = Wiki.answer(q, wl)
-                    if (w != null) {
-                        ans = w
-                        ansUr = wl == "ur"
+                if (ans == null && Xlate.online()) {
+                    val simple = Wiki.isSimple(q)
+                    var llm: String? = null
+                    if (!simple) llm = OnlineAi.ask(text)
+                    if (llm == null) {
+                        val wl = if (hasUrdu && userLang == "ur") "ur" else "en"
+                        val w = Wiki.answer(q, wl)
+                        if (w != null) {
+                            ans = w
+                            ansUr = wl == "ur"
+                            try {
+                                db.kbAdd(Wiki.topic(q), w)
+                            } catch (e: Exception) {
+                            }
+                        }
+                    }
+                    if (ans == null && llm == null && simple) llm = OnlineAi.ask(text)
+                    if (llm != null) {
+                        ans = llm
+                        inUserLang = true
+                        fromNet = true
                         try {
-                            db.kbAdd(Wiki.topic(q), w)
+                            db.kbAdd(low.replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim().take(120), llm)
                         } catch (e: Exception) {
                         }
                     }
                 }
                 var out = ans ?: FsaAi.fallback(engUr)
                 if (ans == null) ansUr = engUr
-                if (!ansUr && userLang != "en") {
+                if (fromNet && !flag("online_notice", false)) {
+                    setFlag("online_notice", true)
+                    aiText(if (ur0) "\u2139\uFE0F آن لائن AI آن ہے: جو بات مجھے نہیں آتی وہ سوال میں ایک مفت آن لائن AI سروس (text.pollinations.ai) کو بھیج کر جواب لیتا اور محفوظ کر لیتا ہوں۔ بند کرنے کے لیے 🌐 والا بٹن دبائیں۔" else "\u2139\uFE0F Online AI is on: when I do not know something, I send your question to a free online AI service (text.pollinations.ai) and save the answer. Tap the 🌐 chip to turn it off.")
+                }
+                if (!inUserLang && !ansUr && userLang != "en") {
                     val tr = AiLang.fromEnglish(out, userLang)
                     if (tr != null) out = tr
                     else out = out + (if (userLang == "ur") "\n\n(اردو جواب کے لیے 📚 لائبریریز میں اردو کا پیک انسٹال کریں)" else "\n\n(Install this language in 📚 Libraries to get answers in your language.)")
                 }
+                if (fromNet) out = out + "\n\n\uD83C\uDF10 online"
                 aiText(out)
             } catch (_: Exception) {
             } finally {
@@ -3395,6 +3422,7 @@ object Xlate {
 
     fun retryQueue() {
         if (!online()) return
+        Learner.run(10)
         for (l in langs) {
             if (l.code != "en" && queued(l.code) && !installing.contains(l.code)) {
                 val ur = Hub.lang() == "ur"
@@ -3451,6 +3479,92 @@ object Xlate {
     }
 }
 
+
+// ======================= Online helpers: online AI answers and background learning =======================
+
+object OnlineAi {
+    fun enabled(): Boolean = Hub.flag("online_ai", true)
+
+    /** Asks a free online AI service. The answer is in the language of the question. */
+    fun ask(question: String): String? {
+        if (!Xlate.online() || !enabled()) return null
+        try {
+            val sys = "You are FSA AI, a friendly assistant inside the BT Chat app. Reply in the same language and writing style as the user " +
+                "(if the user writes Urdu in English letters, reply in Urdu in English letters). Be accurate and concise, under 150 words. If you are not sure, say so."
+            val url = "https://text.pollinations.ai/" + Wiki.enc(question.take(600)) + "?model=openai&system=" + Wiki.enc(sys)
+            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 10000
+            c.readTimeout = 30000
+            c.setRequestProperty("User-Agent", "BtChat/1.0")
+            if (c.responseCode != 200) return null
+            var t = c.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (t.isEmpty() || (t.startsWith("{") && t.contains("error", true))) return null
+            t = t.lines().filter { !it.contains("pollinations", true) }.joinToString("\n").replace("**", "").trim()
+            if (t.isEmpty()) return null
+            return if (t.length > 1800) t.substring(0, 1800) + "\u2026" else t
+        } catch (e: Throwable) {
+            return null
+        }
+    }
+}
+
+object Learner {
+    @Volatile var running = false
+
+    val TOPICS = listOf(
+        "Pakistan", "Islamabad", "Lahore", "Karachi", "Peshawar", "Quetta", "Multan", "Faisalabad", "Rawalpindi", "Sialkot", "Gilgit-Baltistan",
+        "India", "China", "United States", "United Kingdom", "Saudi Arabia", "Turkey", "Iran", "Egypt", "Japan", "Germany", "France", "Russia",
+        "Canada", "Australia", "Brazil", "Afghanistan", "Bangladesh", "United Arab Emirates", "Malaysia", "Indonesia", "Italy", "Spain",
+        "Mecca", "Medina", "Dubai", "London", "Paris", "New York City", "Tokyo", "Istanbul", "Cairo", "Beijing", "Jerusalem",
+        "Albert Einstein", "Isaac Newton", "Muhammad Ali Jinnah", "Muhammad Iqbal", "Abdul Sattar Edhi", "Malala Yousafzai", "Abdus Salam",
+        "Nikola Tesla", "Thomas Edison", "Stephen Hawking", "Marie Curie", "Charles Darwin", "Galileo Galilei", "Aristotle", "Leonardo da Vinci",
+        "Salah ad-Din", "Tipu Sultan", "Akbar", "Babur", "Aurangzeb", "Bill Gates", "Elon Musk", "Steve Jobs", "Alan Turing", "Ibn Sina", "Al-Khwarizmi",
+        "Photosynthesis", "Gravity", "Atom", "DNA", "Solar System", "Black hole", "Big Bang", "Evolution", "Electricity", "Magnet", "Vaccine",
+        "Antibiotic", "Diabetes", "Hypertension", "Cancer", "Climate change", "Water cycle", "Earthquake", "Volcano", "Moon", "Sun", "Mars",
+        "Jupiter", "Milky Way", "Oxygen", "Hydrogen", "Periodic table", "Energy", "Light", "Sound", "Chemistry", "Physics", "Biology", "Mathematics",
+        "Internet", "Computer", "Artificial intelligence", "Machine learning", "Smartphone", "Bluetooth", "Wi-Fi", "Python (programming language)",
+        "JavaScript", "HTML", "CSS", "Linux", "Android (operating system)", "Blockchain", "Bitcoin", "Cryptography", "Database", "Algorithm", "Cloud computing",
+        "Islam", "Quran", "Hajj", "Ramadan", "Salah", "Zakat", "Eid al-Fitr", "Eid al-Adha", "Kaaba", "Hadith", "Muhammad", "Sunnah",
+        "World War I", "World War II", "Mughal Empire", "Ottoman Empire", "Indus Valley Civilisation", "Partition of India", "Pakistan Movement",
+        "French Revolution", "Industrial Revolution", "Cold War", "Roman Empire", "Silk Road", "United Nations",
+        "Himalayas", "K2", "Mount Everest", "Indus River", "Nile", "Sahara", "Amazon rainforest", "Pacific Ocean", "Karakoram",
+        "Urdu", "Persian language", "Arabic language", "English language", "Cricket", "Association football", "Field hockey", "Olympic Games", "FIFA World Cup",
+        "Inflation", "Stock market", "Economy of Pakistan", "Vitamin", "Protein", "Immune system", "Human heart", "Human brain", "Blood"
+    )
+
+    fun learned(): Int = TOPICS.count { Hub.flag("lrn_" + it, false) }
+
+    fun enabled(): Boolean = Hub.flag("autolearn", true)
+
+    /** Collects short summaries from Wikipedia while the internet is on and keeps them for later, offline. */
+    fun run(batch: Int) {
+        if (running || !enabled() || !Xlate.online()) return
+        val todo = TOPICS.filter { !Hub.flag("lrn_" + it, false) && !Hub.flag("lrnx_" + it, false) }.take(batch)
+        if (todo.isEmpty()) return
+        running = true
+        Thread {
+            try {
+                for (t in todo) {
+                    if (!Xlate.online()) break
+                    val en = Wiki.summaryOf("en", t)
+                    if (en != null) {
+                        Hub.db.kbAdd(t.lowercase(), en)
+                        val ut = Wiki.urduTitle(t)
+                        if (ut != null) {
+                            val us = Wiki.summaryOf("ur", ut)
+                            if (us != null) Hub.db.kbAdd(ut, us)
+                        }
+                        Hub.setFlag("lrn_" + t, true)
+                    } else Hub.setFlag("lrnx_" + t, true)
+                    Thread.sleep(700)
+                }
+            } catch (e: Throwable) {
+            } finally {
+                running = false
+            }
+        }.start()
+    }
+}
 
 // ======================= Understanding many languages =======================
 
@@ -3514,6 +3628,49 @@ object Wiki {
             c.setRequestProperty("User-Agent", "BtChat/1.0 (helper app)")
             if (c.responseCode != 200) return null
             return c.inputStream.bufferedReader().use { it.readText() }
+        } catch (e: Throwable) {
+            return null
+        }
+    }
+
+    private val complexWords = listOf(
+        "why", "how", "explain", "compare", "difference", "between", "advantages", "benefits", "steps", "example", "write", "code",
+        "solve", "calculate", "reason", "cause", "effect", "pros", "cons", "versus", "kyun", "kaise", "farq", "فرق", "کیوں", "کیسے", "وضاحت", "مثال", "فوائد", "نقصانات"
+    )
+
+    /** A short "who is / what is X" question that Wikipedia can answer directly. */
+    fun isSimple(q: String): Boolean {
+        val low = q.lowercase()
+        if (complexWords.any { low.contains(it) }) return false
+        val n = topic(q).split(" ").count { it.isNotEmpty() }
+        return n in 1..3
+    }
+
+    fun enc(s: String): String = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+    fun summaryOf(lang: String, title: String): String? {
+        val sum = get("https://" + lang + ".wikipedia.org/api/rest_v1/page/summary/" + enc(title.replace(' ', '_'))) ?: return null
+        try {
+            var ex = org.json.JSONObject(sum).optString("extract", "")
+            if (ex.isBlank() || ex.contains("may refer to") || ex.contains("کئی معانی")) return null
+            if (ex.length > 700) {
+                val cut = ex.lastIndexOf('.', 700)
+                ex = if (cut > 250) ex.substring(0, cut + 1) else ex.substring(0, 700) + "..."
+            }
+            return ex
+        } catch (e: Throwable) {
+            return null
+        }
+    }
+
+    fun urduTitle(en: String): String? {
+        val s = get("https://en.wikipedia.org/w/api.php?action=query&titles=" + enc(en) + "&prop=langlinks&lllang=ur&redirects=1&format=json&formatversion=2") ?: return null
+        try {
+            val pages = org.json.JSONObject(s).getJSONObject("query").getJSONArray("pages")
+            if (pages.length() == 0) return null
+            val ll = pages.getJSONObject(0).optJSONArray("langlinks") ?: return null
+            if (ll.length() == 0) return null
+            return ll.getJSONObject(0).getString("title")
         } catch (e: Throwable) {
             return null
         }

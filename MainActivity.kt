@@ -2358,7 +2358,17 @@ class MainActivity : Activity(), UiListener {
                 if (autoSpeak) initTts() else tts?.stop()
             }
             chips.addView(speakChip, lp(W, W).apply { rightMargin = dp(8) })
-            for (s in arrayOf("Help", "What time is it", "Capital of Pakistan", "pakistan ki capital kya hai", "Who is Albert Einstein", "Tell me a joke", "15% of 200", "translate to urdu: Good morning")) {
+            val netChip = label("", 13f, Color.WHITE)
+            val setNetLabel = { netChip.text = "\uD83C\uDF10 " + tr("Online AI") + ": " + tr(if (Hub.flag("online_ai", true)) "On" else "Off") }
+            setNetLabel()
+            netChip.background = rounded(Color.parseColor("#0F766E"), 18)
+            netChip.setPadding(dp(14), dp(7), dp(14), dp(7))
+            netChip.setOnClickListener {
+                Hub.setFlag("online_ai", !Hub.flag("online_ai", true))
+                setNetLabel()
+            }
+            chips.addView(netChip, lp(W, W).apply { rightMargin = dp(8) })
+            for (s in arrayOf("Help", "Why is the sky blue", "Explain how Wi-Fi works", "What time is it", "Capital of Pakistan", "pakistan ki capital kya hai", "Who is Albert Einstein", "Tell me a joke", "15% of 200", "translate to urdu: Good morning")) {
                 val chip = label(s, 13f, btnFg)
                 chip.background = rippleRounded(btnBg, 18)
                 chip.setPadding(dp(14), dp(7), dp(14), dp(7))
@@ -2619,12 +2629,44 @@ class MainActivity : Activity(), UiListener {
         return row
     }
 
+    private fun easeOut(t: Float): Float {
+        val u = 1f - t
+        return 1f - u * u * u
+    }
+
+    private fun easeInOut(t: Float): Float {
+        return if (t < 0.5f) 4f * t * t * t else {
+            val u = -2f * t + 2f
+            1f - u * u * u / 2f
+        }
+    }
+
+    private fun easeOutBack(t: Float): Float {
+        val c1 = 1.70158f
+        val c3 = c1 + 1f
+        val u = t - 1f
+        return 1f + c3 * u * u * u + c1 * u * u
+    }
+
+    /** FSA AI spins up, pulls in knowledge from all around the world, then opens the chat. */
     private fun openAiAnimated(from: View?) {
         if (aiAnimating) return
         aiAnimating = true
         val root = FrameLayout(this)
         root.isClickable = true
-        val d = dp(110)
+        val dim = View(this)
+        dim.setBackgroundColor(Color.parseColor("#F2070B1A"))
+        dim.alpha = 0f
+        root.addView(dim, FrameLayout.LayoutParams(M, M))
+        val d = dp(120)
+        val ringSize = d + dp(44)
+        val ring = View(this)
+        val rg = GradientDrawable()
+        rg.shape = GradientDrawable.OVAL
+        rg.setColor(Color.TRANSPARENT)
+        rg.setStroke(dp(3), Color.parseColor("#7DD3FC"))
+        ring.background = rg
+        root.addView(ring, FrameLayout.LayoutParams(ringSize, ringSize))
         val orb = View(this)
         val g = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB")))
         g.shape = GradientDrawable.OVAL
@@ -2634,35 +2676,103 @@ class MainActivity : Activity(), UiListener {
         tv.gravity = Gravity.CENTER
         tv.setTypeface(null, Typeface.BOLD)
         root.addView(tv, FrameLayout.LayoutParams(d, d))
+        val emojis = arrayOf(
+            "\uD83C\uDF0D", "\uD83D\uDCDA", "\uD83D\uDD2C", "\uD83D\uDD4C", "\uD83D\uDCA1", "\uD83E\uDDE0", "\uD83D\uDCF0",
+            "\uD83D\uDDFA\uFE0F", "\u26BD", "\uD83C\uDF93", "\uD83E\uDDEC", "\uD83D\uDE80", "\uD83D\uDCE1", "\u2601\uFE0F"
+        )
+        val cs = dp(32)
+        val chips = ArrayList<TextView>()
+        for (em in emojis) {
+            val c = label(em, 24f, Color.WHITE)
+            c.gravity = Gravity.CENTER
+            c.alpha = 0f
+            root.addView(c, FrameLayout.LayoutParams(cs, cs))
+            chips.add(c)
+        }
         frame.addView(root, FrameLayout.LayoutParams(M, M))
         root.post {
-            val fl = IntArray(2)
-            frame.getLocationOnScreen(fl)
-            var cx = frame.width / 2f
-            var cy = frame.height / 2f
+            val fw = frame.width.toFloat()
+            val fh = frame.height.toFloat()
+            val cx = fw / 2f
+            val cy = fh / 2f
+            var sx = cx
+            var sy = cy
             if (from != null) {
+                val fl = IntArray(2)
+                frame.getLocationOnScreen(fl)
                 val ol = IntArray(2)
                 from.getLocationOnScreen(ol)
-                cx = ol[0] - fl[0] + from.width / 2f
-                cy = ol[1] - fl[1] + from.height / 2f
+                sx = ol[0] - fl[0] + from.width / 2f
+                sy = ol[1] - fl[1] + from.height / 2f
             }
-            orb.x = cx - d / 2f
-            orb.y = cy - d / 2f
-            tv.x = orb.x
-            tv.y = orb.y
-            orb.scaleX = 0.2f
-            orb.scaleY = 0.2f
-            tv.alpha = 0f
-            val big = Math.max(frame.width, frame.height) * 2.4f / d
-            orb.animate().scaleX(big).scaleY(big).setDuration(420).setInterpolator(android.view.animation.AccelerateInterpolator(1.4f)).start()
-            tv.animate().alpha(1f).scaleX(1.25f).scaleY(1.25f).setDuration(260).start()
-            handler.postDelayed({
-                showChat(Hub.AI_ID)
-                root.animate().alpha(0f).setDuration(260).withEndAction {
+            val n = chips.size
+            val rnd = java.util.Random(7)
+            val a0 = DoubleArray(n) { it * 2.0 * Math.PI / n }
+            val r0 = FloatArray(n) { Math.min(fw, fh) * (0.55f + 0.35f * rnd.nextFloat()) }
+            val delay = FloatArray(n) { 0.03f + it * 0.032f }
+            val big = Math.max(fw, fh) * 2.8f / d
+            var opened = false
+            val anim = android.animation.ValueAnimator.ofFloat(0f, 1f)
+            anim.duration = 1900
+            anim.interpolator = android.view.animation.LinearInterpolator()
+            anim.addUpdateListener { va ->
+                val t = va.animatedFraction
+                val fade = if (t > 0.93f) 1f - (t - 0.93f) / 0.07f else 1f
+                root.alpha = fade
+                dim.alpha = Math.min(1f, t * 4f)
+                val mv = easeOut(Math.min(1f, t / 0.2f))
+                val ox = sx + (cx - sx) * mv
+                val oy = sy + (cy - sy) * mv
+                var pulse = 1f
+                for (i in 0 until n) {
+                    val p = ((t - delay[i]) / 0.5f).coerceIn(0f, 1f)
+                    val e = easeInOut(p)
+                    val ang = a0[i] + e * 2.4 * Math.PI
+                    val rr = r0[i] * (1f - e)
+                    val px = cx + (rr * Math.cos(ang)).toFloat()
+                    val py = cy + (rr * Math.sin(ang)).toFloat()
+                    val c = chips[i]
+                    c.x = px - cs / 2f
+                    c.y = py - cs / 2f
+                    c.alpha = Math.min(1f, p * 5f) * (1f - Math.max(0f, (p - 0.92f) * 12.5f))
+                    val s = 0.5f + 0.9f * (1f - e)
+                    c.scaleX = s
+                    c.scaleY = s
+                    if (p > 0.9f && p < 1f) pulse += 0.012f
+                }
+                val appear = easeOutBack(Math.min(1f, t / 0.2f))
+                val expand = if (t > 0.72f) (t - 0.72f) / 0.28f else 0f
+                val sc = appear * pulse + (big - 1f) * expand * expand
+                orb.x = ox - d / 2f
+                orb.y = oy - d / 2f
+                orb.scaleX = sc
+                orb.scaleY = sc
+                orb.rotation = 720f * easeOut(Math.min(1f, t / 0.72f))
+                tv.x = orb.x
+                tv.y = orb.y
+                val ts = Math.min(sc, 1.4f)
+                tv.scaleX = ts
+                tv.scaleY = ts
+                tv.rotation = orb.rotation
+                tv.alpha = Math.max(0f, 1f - expand * 3f)
+                ring.x = ox - ringSize / 2f
+                ring.y = oy - ringSize / 2f
+                ring.rotation = -360f * t
+                ring.scaleX = appear
+                ring.scaleY = appear
+                ring.alpha = Math.max(0f, 1f - expand * 2f)
+                if (t > 0.86f && !opened) {
+                    opened = true
+                    showChat(Hub.AI_ID)
+                }
+            }
+            anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
                     frame.removeView(root)
                     aiAnimating = false
-                }.start()
-            }, 460)
+                }
+            })
+            anim.start()
         }
     }
 
@@ -2940,6 +3050,30 @@ class MainActivity : Activity(), UiListener {
             val b = libsBody ?: return@downloaded
             b.removeAllViews()
             val ur = Hub.lang() == "ur"
+            val kc = LinearLayout(this)
+            kc.orientation = LinearLayout.VERTICAL
+            kc.setPadding(dp(16), dp(10), dp(16), dp(10))
+            kc.addView(label("\uD83E\uDDE0 " + tr("Knowledge"), 16f, ink).apply { setTypeface(null, Typeface.BOLD) })
+            kc.addView(label(tr("Learned topics") + ": " + Learner.learned() + " / " + Learner.TOPICS.size + "   \u2022   " + tr("Saved answers") + ": " + Hub.db.kbCount(), 12f, gray).apply { setPadding(0, dp(2), 0, dp(4)) })
+            kc.addView(label(tr("When the internet is on, FSA AI collects summaries from Wikipedia and keeps them for offline use."), 12f, gray))
+            val krow = LinearLayout(this)
+            val bLearn = btn("Learn now", btnBg, btnFg) {
+                Learner.run(15)
+                toast("Learning started. Keep the internet on.")
+            }
+            bLearn.textSize = 12f
+            krow.addView(bLearn, lp(0, W, 1f).apply { rightMargin = dp(6) })
+            val bAuto = btn(if (Learner.enabled()) "Auto-learn: On" else "Auto-learn: Off", btnBg, btnFg) {
+                Hub.setFlag("autolearn", !Learner.enabled())
+                renderLibs()
+            }
+            bAuto.textSize = 12f
+            krow.addView(bAuto, lp(0, W, 1f).apply { leftMargin = dp(6) })
+            kc.addView(krow, lp(M, W).apply { topMargin = dp(6) })
+            b.addView(kc, lp(M, W))
+            val dk = View(this)
+            dk.setBackgroundColor(line)
+            b.addView(dk, lp(M, 1))
             for (l in Xlate.langs) {
                 if (l.code == "en") continue
                 val installed = have.contains(l.code)
@@ -4922,6 +5056,15 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Online AI" to "آن لائن AI",
+        "Knowledge" to "علم",
+        "Learned topics" to "سیکھے ہوئے موضوعات",
+        "Saved answers" to "محفوظ جوابات",
+        "Learn now" to "ابھی سیکھیں",
+        "Auto-learn: On" to "خودکار سیکھنا: آن",
+        "Auto-learn: Off" to "خودکار سیکھنا: آف",
+        "When the internet is on, FSA AI collects summaries from Wikipedia and keeps them for offline use." to "انٹرنیٹ آن ہو تو FSA AI ویکیپیڈیا سے خلاصے جمع کر کے آف لائن استعمال کے لیے محفوظ رکھتا ہے۔",
+        "Learning started. Keep the internet on." to "سیکھنا شروع ہو گیا۔ انٹرنیٹ آن رکھیں۔",
         "Thinking" to "سوچ رہا ہے",
         "Thinking..." to "سوچ رہا ہے...",
         "Speech service is missing on this phone. Use the microphone key on your keyboard." to "اس فون میں آواز پہچاننے کی سروس نہیں۔ اپنے کی بورڈ کی مائیک والی کلید استعمال کریں۔",
