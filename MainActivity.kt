@@ -2368,7 +2368,7 @@ class MainActivity : Activity(), UiListener {
                 setNetLabel()
             }
             chips.addView(netChip, lp(W, W).apply { rightMargin = dp(8) })
-            for (s in arrayOf("Help", "Why is the sky blue", "Explain how Wi-Fi works", "What time is it", "Capital of Pakistan", "pakistan ki capital kya hai", "Who is Albert Einstein", "Tell me a joke", "15% of 200", "translate to urdu: Good morning")) {
+            for (s in arrayOf("Help", "Internet status", "Why is the sky blue", "Explain how Wi-Fi works", "What time is it", "Capital of Pakistan", "pakistan ki capital kya hai", "Who is Albert Einstein", "Tell me a joke", "15% of 200", "translate to urdu: Good morning")) {
                 val chip = label(s, 13f, btnFg)
                 chip.background = rippleRounded(btnBg, 18)
                 chip.setPadding(dp(14), dp(7), dp(14), dp(7))
@@ -2512,7 +2512,9 @@ class MainActivity : Activity(), UiListener {
         chatStatus?.text = when {
             c != null && c.blocked -> tr("blocked")
             on && System.currentTimeMillis() < typingUntil -> tr("typing...")
+            chatPeer == Hub.AI_ID && Hub.aiThinking && Hub.aiStage == "net" -> "\uD83C\uDF10 " + tr("Searching the internet...")
             chatPeer == Hub.AI_ID && Hub.aiThinking -> tr("Thinking...")
+            chatPeer == Hub.AI_ID && Learner.running -> "\uD83D\uDCDA " + tr("Learning from the internet...")
             chatPeer == Hub.AI_ID -> tr("Offline assistant")
             on -> tr("online")
             mesh -> tr("online via network") + " \u2022 " + Hub.meshHops(chatPeer) + " " + tr("hops")
@@ -2599,7 +2601,7 @@ class MainActivity : Activity(), UiListener {
         bubble.gravity = Gravity.CENTER_VERTICAL
         bubble.background = bubbleShape(false, surface, false)
         bubble.setPadding(dp(14), dp(10), dp(14), dp(10))
-        bubble.addView(label(tr("Thinking"), 14f, gray))
+        bubble.addView(label(if (Hub.aiStage == "net") "\uD83C\uDF10 " + tr("Searching the internet") else tr("Thinking"), 14f, gray))
         val dots = ArrayList<TextView>()
         for (i in 0 until 3) {
             val d = label("\u25CF", 11f, teal)
@@ -5056,6 +5058,10 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Searching the internet" to "انٹرنیٹ پر ڈھونڈ رہا ہے",
+        "Searching the internet..." to "انٹرنیٹ پر ڈھونڈ رہا ہے...",
+        "Learning from the internet..." to "انٹرنیٹ سے سیکھ رہا ہے...",
+        "Internet status" to "انٹرنیٹ کی حالت",
         "Online AI" to "آن لائن AI",
         "Knowledge" to "علم",
         "Learned topics" to "سیکھے ہوئے موضوعات",

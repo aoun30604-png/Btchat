@@ -1762,9 +1762,11 @@ object Hub {
 
     @Volatile var lastThing: Things.Thing? = null
     @Volatile var aiThinking = false
+    @Volatile var aiStage = ""
 
     private fun aiPost(r: Msg) {
         aiThinking = false
+        aiStage = ""
         db.saveMsg(r)
         if (ui?.isViewing(AI_ID) == true) markRead(AI_ID)
         else if (!flag("tower", false)) {
@@ -1846,6 +1848,27 @@ object Hub {
                     return@Thread
                 }
 
+                val netWord = low.contains("internet") || low.contains("انٹرنیٹ") || low.contains("online")
+                val statusAsk = low == "status" || low.contains("internet status") || low.contains("online status") || low.contains("learning status") ||
+                    low.contains("are you online") || low.contains("سٹیٹس") ||
+                    (netWord && listOf("status", "halat", "حالت", "learning", "collect", "data le", "data jama", "جمع", "حاصل", "سیکھ", "le rahe", "لے رہ").any { low.contains(it) })
+                if (statusAsk) {
+                    val on = Xlate.online()
+                    val lr = Learner.learned()
+                    val ai = OnlineAi.enabled()
+                    val al = Learner.enabled()
+                    val busy = Learner.running
+                    aiText(
+                        if (ur0) "\uD83C\uDF10 انٹرنیٹ: " + (if (on) "جڑا ہوا ہے" else "نہیں جڑا") + "\n\uD83E\uDDE0 آن لائن AI: " + (if (ai) "آن" else "آف") +
+                            "\n\uD83D\uDCDA خودکار سیکھنا: " + (if (al) "آن" else "آف") + (if (busy) " (ابھی نیٹ سے سیکھ رہا ہوں)" else "") +
+                            "\nسیکھے ہوئے موضوعات: " + lr + " / " + Learner.TOPICS.size + "\nمحفوظ جوابات: " + db.kbCount()
+                        else "\uD83C\uDF10 Internet: " + (if (on) "connected" else "not connected") + "\n\uD83E\uDDE0 Online AI: " + (if (ai) "on" else "off") +
+                            "\n\uD83D\uDCDA Auto-learn: " + (if (al) "on" else "off") + (if (busy) " (learning from the internet right now)" else "") +
+                            "\nLearned topics: " + lr + " / " + Learner.TOPICS.size + "\nSaved answers: " + db.kbCount()
+                    )
+                    return@Thread
+                }
+
                 // understand which language the person is writing in, and answer in the same language
                 var userLang = "en"
                 var q = text
@@ -1890,6 +1913,8 @@ object Hub {
                     }
                 }
                 if (ans == null && Xlate.online()) {
+                    aiStage = "net"
+                    ui?.onMessagesChanged(AI_ID)
                     val simple = Wiki.isSimple(q)
                     var llm: String? = null
                     if (!simple) llm = OnlineAi.ask(text)
@@ -1931,6 +1956,7 @@ object Hub {
                 aiText(out)
             } catch (_: Exception) {
             } finally {
+                aiStage = ""
                 if (aiThinking) {
                     aiThinking = false
                     ui?.onMessagesChanged(AI_ID)
@@ -3542,6 +3568,7 @@ object Learner {
         val todo = TOPICS.filter { !Hub.flag("lrn_" + it, false) && !Hub.flag("lrnx_" + it, false) }.take(batch)
         if (todo.isEmpty()) return
         running = true
+        Hub.ui?.onMessagesChanged(Hub.AI_ID)
         Thread {
             try {
                 for (t in todo) {
@@ -3561,6 +3588,7 @@ object Learner {
             } catch (e: Throwable) {
             } finally {
                 running = false
+                Hub.ui?.onMessagesChanged(Hub.AI_ID)
             }
         }.start()
     }
