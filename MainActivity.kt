@@ -366,6 +366,63 @@ class PulseRings(ctx: Context, private val active: Boolean) : View(ctx) {
 }
 
 /** Opening animation: Bluetooth messages between two chats + a plane flying around the world. */
+class SnowView(ctx: Context) : View(ctx) {
+    var level = 1f
+    var darkMode = false
+    private val d = ctx.resources.displayMetrics.density
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rnd = java.util.Random(5)
+    private val count = 90
+    private val fx = FloatArray(count) { rnd.nextFloat() }
+    private val fy = FloatArray(count) { rnd.nextFloat() }
+    private val depth = FloatArray(count) { 0.25f + rnd.nextFloat() * 0.75f }
+    private val phase = FloatArray(count) { rnd.nextFloat() * 6.283f }
+    private var last = 0L
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val now = System.nanoTime()
+        val dt = if (last == 0L) 0.016f else Math.min(0.05f, (now - last) / 1.0e9f)
+        last = now
+        val t = now / 1.0e9
+        val gust = d * 22f * (Math.sin(t * 0.25).toFloat() * 0.6f + Math.sin(t * 0.07 + 1.0).toFloat() * 0.4f)
+        val n = (count * level).toInt().coerceIn(0, count)
+        for (i in 0 until n) {
+            val z = depth[i]
+            val speed = (26f + 70f * z) * d
+            var x = fx[i] * w
+            var y = fy[i] * h
+            y += speed * dt
+            x += (gust * z + Math.sin(t * (0.6 + z) + phase[i]).toFloat() * 14f * d * z) * dt
+            if (y > h + 12f * d) {
+                y = -12f * d
+                x = rnd.nextFloat() * w
+            }
+            if (x > w + 12f * d) x = -12f * d
+            if (x < -12f * d) x = w + 12f * d
+            fx[i] = x / w
+            fy[i] = y / h
+            val r = d * (0.9f + 3.0f * z)
+            p.style = Paint.Style.FILL
+            p.color = Color.WHITE
+            p.alpha = (26 + 54 * z).toInt()
+            c.drawCircle(x, y, r * 2.3f, p)
+            p.alpha = (120 + 120 * z).toInt()
+            c.drawCircle(x, y, r, p)
+            if (!darkMode) {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = d * 0.8f
+                p.color = 0xFF9FC3E6.toInt()
+                p.alpha = (60 + 70 * z).toInt()
+                c.drawCircle(x, y, r, p)
+            }
+        }
+        if (visibility == VISIBLE && n > 0) postInvalidateOnAnimation()
+    }
+}
+
 class AiIntroView(ctx: Context) : View(ctx) {
     var progress = 0f
     var title = "FSA AI"
@@ -384,7 +441,7 @@ class AiIntroView(ctx: Context) : View(ctx) {
         "\uD83C\uDF0D", "\uD83D\uDCDA", "\uD83D\uDD2C", "\uD83D\uDD4C", "\uD83D\uDCA1", "\uD83E\uDDE0", "\uD83D\uDCF0",
         "\uD83D\uDDFA\uFE0F", "\u26BD", "\uD83C\uDF93", "\uD83E\uDDEC", "\uD83D\uDE80", "\uD83D\uDCE1"
     )
-    private val tint = intArrayOf(0xFF7DD3FC.toInt(), 0xFFA78BFA.toInt(), 0xFFFCD34D.toInt(), 0xFF6EE7B7.toInt())
+    private val tint = intArrayOf(0xFF7DD3FC.toInt(), 0xFF93C5FD.toInt(), 0xFFFCD34D.toInt(), 0xFF6EE7B7.toInt())
     private val dur = 0.4f
 
     private fun eio(t: Float): Float {
@@ -417,7 +474,7 @@ class AiIntroView(ctx: Context) : View(ctx) {
         // night sky
         p.reset()
         p.isAntiAlias = true
-        p.shader = RadialGradient(cx, cy, Math.max(w, h) * 0.8f, intArrayOf(0xFF1B1F4B.toInt(), 0xFF070B1A.toInt(), 0xFF02030A.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(cx, cy, Math.max(w, h) * 0.8f, intArrayOf(0xFF10294A.toInt(), 0xFF070B1A.toInt(), 0xFF02030A.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
         p.alpha = (255 * appear).toInt()
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
@@ -435,12 +492,12 @@ class AiIntroView(ctx: Context) : View(ctx) {
         }
 
         // glow around the globe
-        p.shader = RadialGradient(cx, cy, R * (2.3f + energy * 2f), intArrayOf(0xAA7C3AED.toInt(), 0x552563EB, 0x002563EB), floatArrayOf(0.35f, 0.7f, 1f), Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(cx, cy, R * (2.3f + energy * 2f), intArrayOf(0xAA3B8FD0.toInt(), 0x552563EB, 0x002563EB), floatArrayOf(0.35f, 0.7f, 1f), Shader.TileMode.CLAMP)
         p.alpha = (255 * appear * (1f - zoom)).toInt().coerceIn(0, 255)
         c.drawCircle(cx, cy, R * (2.3f + energy * 2f), p)
 
         // sphere
-        p.shader = RadialGradient(cx - R * 0.35f, cy - R * 0.4f, R * 1.6f, intArrayOf(0xFFB8A4FF.toInt(), 0xFF4C1D95.toInt(), 0xFF0B1030.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(cx - R * 0.35f, cy - R * 0.4f, R * 1.6f, intArrayOf(0xFFD6ECFF.toInt(), 0xFF1F5F99.toInt(), 0xFF08162B.toInt()), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
         p.alpha = (255 * appear * (1f - zoom * 0.6f)).toInt().coerceIn(0, 255)
         c.drawCircle(cx, cy, R, p)
         p.shader = null
@@ -565,7 +622,7 @@ class AiIntroView(ctx: Context) : View(ctx) {
             val sp = zoom / 0.7f
             p.style = Paint.Style.STROKE
             p.strokeWidth = d * 3f
-            p.color = 0xFFC4B5FD.toInt()
+            p.color = 0xFFBFE1FA.toInt()
             p.alpha = (200f * (1f - sp)).toInt().coerceIn(0, 255)
             c.drawCircle(cx, cy, R + base * 0.9f * sp, p)
             p.style = Paint.Style.FILL
@@ -579,14 +636,14 @@ class AiIntroView(ctx: Context) : View(ctx) {
             p.letterSpacing = 0.22f
             p.textSize = d * 30f
             p.color = Color.WHITE
-            p.setShadowLayer(d * 14f, 0f, 0f, 0xFF7C3AED.toInt())
+            p.setShadowLayer(d * 14f, 0f, 0f, 0xFF3B8FD0.toInt())
             p.alpha = (255f * ta).toInt()
             c.drawText(title, cx, cy + R * 2.15f + d * 30f, p)
             p.clearShadowLayer()
             p.letterSpacing = 0f
             p.typeface = Typeface.DEFAULT
             p.textSize = d * 14f
-            p.color = 0xFFC7D2FE.toInt()
+            p.color = 0xFFDBEAFE.toInt()
             p.alpha = (230f * ta).toInt()
             c.drawText(subtitle, cx, cy + R * 2.15f + d * 56f, p)
         }
@@ -695,7 +752,7 @@ class SplashView(ctx: Context) : View(ctx) {
         p.reset()
         p.isAntiAlias = true
         p.shader = LinearGradient(
-            0f, 0f, 0f, h, Color.parseColor("#1E1B4B"), Color.parseColor("#5B3FD6"), Shader.TileMode.CLAMP
+            0f, 0f, 0f, h, Color.parseColor("#0B2239"), Color.parseColor("#2F7DB8"), Shader.TileMode.CLAMP
         )
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
@@ -746,7 +803,7 @@ class SplashView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         p.shader = RadialGradient(
             cx - r * 0.35f, cy - r * 0.35f, r * 1.5f,
-            intArrayOf(Color.parseColor("#A5B4FC"), Color.parseColor("#7C3AED"), Color.parseColor("#2A1F5C")),
+            intArrayOf(Color.parseColor("#9FD0F0"), Color.parseColor("#3B8FD0"), Color.parseColor("#12304A")),
             null, Shader.TileMode.CLAMP
         )
         c.drawCircle(cx, cy, r, p)
@@ -805,13 +862,13 @@ class SplashView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         p.color = Color.argb(240, 255, 255, 255)
         c.drawRoundRect(RectF(lx, y0 - bh / 2f, lx + bw, y0 + bh / 2f), 16f * d, 16f * d, p)
-        p.color = Color.parseColor("#C4B5FD")
+        p.color = Color.parseColor("#BFE1FA")
         c.drawRoundRect(RectF(rxp, y0 - bh / 2f, rxp + bw, y0 + bh / 2f), 16f * d, 16f * d, p)
         for (i in 0..2) {
             val top = y0 - bh / 2f + (14f + i * 14f) * d
             p.color = Color.parseColor("#94A3B8")
             c.drawRoundRect(RectF(lx + 12f * d, top, lx + bw - 12f * d - i * 18f * d, top + 6f * d), 3f * d, 3f * d, p)
-            p.color = Color.parseColor("#5B3FD6")
+            p.color = Color.parseColor("#2F7DB8")
             c.drawRoundRect(RectF(rxp + 12f * d, top, rxp + bw - 12f * d - i * 18f * d, top + 6f * d), 3f * d, 3f * d, p)
         }
 
@@ -851,7 +908,7 @@ class SplashView(ctx: Context) : View(ctx) {
         p.strokeWidth = s * 0.22f
         p.strokeJoin = Paint.Join.ROUND
         p.strokeCap = Paint.Cap.ROUND
-        p.color = Color.parseColor("#5B3FD6")
+        p.color = Color.parseColor("#2F7DB8")
         c.drawPath(path, p)
 
         val u1 = (t * 5f) % 1f
@@ -873,30 +930,31 @@ class SplashView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         p.color = Color.argb(60, 255, 255, 255)
         c.drawRoundRect(RectF(cx - barW / 2f, barY, cx + barW / 2f, barY + 4f * d), 2f * d, 2f * d, p)
-        p.color = Color.parseColor("#A5B4FC")
+        p.color = Color.parseColor("#9FD0F0")
         c.drawRoundRect(RectF(cx - barW / 2f, barY, cx - barW / 2f + barW * t, barY + 4f * d), 2f * d, 2f * d, p)
     }
 }
 
 @SuppressLint("MissingPermission")
 class MainActivity : Activity(), UiListener {
-    private val teal = Color.parseColor("#5B3FD6")
-    private val tealDark = Color.parseColor("#3B1F9E")
-    private val tealLight = Color.parseColor("#EDE9FE")
+    private val teal = Color.parseColor("#2F7DB8")
+    private val tealDark = Color.parseColor("#174A73")
+    private val tealLight = Color.parseColor("#DDEEFB")
     private val dark: Boolean get() = Hub.flag("dark", false)
-    private val surface: Int get() = if (dark) Color.parseColor("#1B1830") else Color.WHITE
-    private val pageBg: Int get() = if (dark) Color.parseColor("#0F0D1C") else Color.parseColor("#F6F4FC")
+    private val surface: Int get() = if (dark) Color.parseColor("#12202F") else Color.WHITE
+    private val pageBg: Int get() = if (dark) Color.parseColor("#0B1622") else Color.parseColor("#EEF4FA")
     private val ink: Int get() = if (dark) Color.parseColor("#E2E8F0") else Color.parseColor("#0F172A")
     private val gray: Int get() = if (dark) Color.parseColor("#94A3B8") else Color.parseColor("#64748B")
-    private val line: Int get() = if (dark) Color.parseColor("#2E2A4A") else Color.parseColor("#E7E3F3")
-    private val btnBg: Int get() = if (dark) Color.parseColor("#2A1F5C") else tealLight
-    private val btnFg: Int get() = if (dark) Color.parseColor("#C4B5FD") else tealDark
-    private val brand1 = Color.parseColor("#6D3BE0")
-    private val brand2 = Color.parseColor("#2B5FE8")
+    private val line: Int get() = if (dark) Color.parseColor("#1F3347") else Color.parseColor("#DCE6F0")
+    private val btnBg: Int get() = if (dark) Color.parseColor("#12304A") else tealLight
+    private val btnFg: Int get() = if (dark) Color.parseColor("#BFE1FA") else tealDark
+    private lateinit var snow: SnowView
+    private val brand1 = Color.parseColor("#1F4E79")
+    private val brand2 = Color.parseColor("#4A90C2")
     private val green = Color.parseColor("#16A34A")
     private val red = Color.parseColor("#DC2626")
     private val palette = intArrayOf(
-        Color.parseColor("#5B3FD6"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"),
+        Color.parseColor("#2F7DB8"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"),
         Color.parseColor("#DB2777"), Color.parseColor("#EA580C"), Color.parseColor("#CA8A04"),
         Color.parseColor("#16A34A"), Color.parseColor("#0891B2")
     )
@@ -1043,7 +1101,10 @@ class MainActivity : Activity(), UiListener {
         if (mine && color == teal) {
             g.orientation = GradientDrawable.Orientation.TL_BR
             g.colors = intArrayOf(brand1, brand2)
-        } else g.setColor(color)
+        } else {
+            g.setColor(color)
+            if (!mine) g.setStroke(dp(1), line)
+        }
         val big = dp(18).toFloat()
         val tail = if (grouped) big else dp(4).toFloat()
         val tailRight = if (Hub.lang() == "ur") !mine else mine
@@ -1224,6 +1285,10 @@ class MainActivity : Activity(), UiListener {
         frame = FrameLayout(this)
         body = FrameLayout(this)
         frame.addView(body, FrameLayout.LayoutParams(M, M))
+        snow = SnowView(this)
+        snow.darkMode = dark
+        snow.visibility = if (Hub.flag("winter", true)) View.VISIBLE else View.GONE
+        frame.addView(snow, FrameLayout.LayoutParams(M, M))
         val splash = SplashView(this)
         val showSplash = (b == null)
         if (showSplash) frame.addView(splash, FrameLayout.LayoutParams(M, M))
@@ -1694,6 +1759,7 @@ class MainActivity : Activity(), UiListener {
         body.removeAllViews()
         body.addView(v, FrameLayout.LayoutParams(M, M))
         fadeIn(v)
+        if (::snow.isInitialized) snow.level = if (chatPeer.isEmpty()) 1f else if (chatPeer == Hub.AI_ID) 0.9f else 0.35f
     }
 
     private fun simpleHeader(title: String, onBack: () -> Unit): View {
@@ -1792,7 +1858,7 @@ class MainActivity : Activity(), UiListener {
             val sel = i == tab
             tabTexts[i].setTextColor(if (sel) teal else gray)
             tabTexts[i].setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
-            tabIconViews[i].tint = if (sel) (if (dark) Color.parseColor("#C4B5FD") else tealDark) else gray
+            tabIconViews[i].tint = if (sel) (if (dark) Color.parseColor("#BFE1FA") else tealDark) else gray
             tabPills[i].background = if (sel) rounded(btnBg, 16) else null
             if (sel) {
                 tabPills[i].scaleX = 0.6f
@@ -1815,7 +1881,7 @@ class MainActivity : Activity(), UiListener {
         pill.gravity = Gravity.CENTER
         pill.setTypeface(null, Typeface.BOLD)
         pill.setPadding(dp(14), 0, dp(14), 0)
-        val pillBg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB")))
+        val pillBg = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#3B8FD0"), Color.parseColor("#2563EB")))
         pillBg.cornerRadius = dp(18).toFloat()
         pill.background = pillBg
         pill.elevation = dp(4).toFloat()
@@ -1909,7 +1975,7 @@ class MainActivity : Activity(), UiListener {
         val unread = unreads[c.peerId] ?: 0
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
-        wrap.background = rippleRow(if (c.peerId == Hub.AI_ID) (if (dark) Color.parseColor("#1D1745") else Color.parseColor("#F3EEFF")) else surface)
+        wrap.background = rippleRow(if (c.peerId == Hub.AI_ID) (if (dark) Color.parseColor("#10294A") else Color.parseColor("#E8F3FC")) else surface)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(dp(14), dp(11), dp(14), dp(11))
@@ -2153,6 +2219,19 @@ class MainActivity : Activity(), UiListener {
         }
         dr.addView(ds)
         gen.addView(dr)
+        val wr = LinearLayout(this)
+        wr.gravity = Gravity.CENTER_VERTICAL
+        wr.setPadding(0, dp(10), 0, dp(4))
+        wr.addView(label("Snowfall", 15f, ink), lp(0, W, 1f))
+        val ws = Switch(this)
+        ws.isChecked = Hub.flag("winter", true)
+        ws.setOnCheckedChangeListener { _, c ->
+            Hub.setFlag("winter", c)
+            snow.visibility = if (c) View.VISIBLE else View.GONE
+            if (c) snow.invalidate()
+        }
+        wr.addView(ws)
+        gen.addView(wr)
         val nr = LinearLayout(this)
         nr.gravity = Gravity.CENTER_VERTICAL
         nr.setPadding(0, dp(10), 0, dp(2))
@@ -2456,14 +2535,14 @@ class MainActivity : Activity(), UiListener {
         root.setBackgroundColor(pageBg)
         if (peer == Hub.AI_ID) {
             root.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                if (dark) intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#111A33")) else intArrayOf(Color.parseColor("#F5F3FF"), Color.parseColor("#EEF6FF")))
+                if (dark) intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#0F2236")) else intArrayOf(Color.parseColor("#EAF3FB"), Color.parseColor("#F7FBFF")))
         }
 
         val header = LinearLayout(this)
         header.background = brandBar()
         header.elevation = dp(4).toFloat()
         if (peer == Hub.AI_ID) {
-            header.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#5B21B6"), Color.parseColor("#1D4ED8")))
+            header.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#1B3A63"), Color.parseColor("#3A86C8")))
         }
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(dp(8), dp(10), dp(12), dp(10))
@@ -2605,7 +2684,7 @@ class MainActivity : Activity(), UiListener {
             val chips = LinearLayout(this)
             chips.setPadding(dp(8), dp(6), dp(8), dp(4))
             val libChip = label("\uD83D\uDCDA " + tr("Libraries"), 13f, Color.WHITE)
-            libChip.background = pillGrad("#7C3AED", "#4F46E5")
+            libChip.background = pillGrad("#3B8FD0", "#2E6DA4")
             libChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             libChip.setOnClickListener { showLibraries() }
             chips.addView(libChip, lp(W, W).apply { rightMargin = dp(8) })
@@ -2625,7 +2704,7 @@ class MainActivity : Activity(), UiListener {
             val netChip = label("", 13f, Color.WHITE)
             val setNetLabel = { netChip.text = "\uD83C\uDF10 " + tr("Online AI") + ": " + tr(if (Hub.flag("online_ai", true)) "On" else "Off") }
             setNetLabel()
-            netChip.background = pillGrad("#7C3AED", "#0EA5E9")
+            netChip.background = pillGrad("#3B8FD0", "#0EA5E9")
             netChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             netChip.setOnClickListener {
                 Hub.setFlag("online_ai", !Hub.flag("online_ai", true))
@@ -2633,8 +2712,8 @@ class MainActivity : Activity(), UiListener {
             }
             chips.addView(netChip, lp(W, W).apply { rightMargin = dp(8) })
             for (s in arrayOf("Help", "Internet status", "Why is the sky blue", "Explain how Wi-Fi works", "What time is it", "Capital of Pakistan", "pakistan ki capital kya hai", "Who is Albert Einstein", "Tell me a joke", "15% of 200", "translate to urdu: Good morning")) {
-                val chip = label(s, 13f, if (dark) Color.parseColor("#C4B5FD") else Color.parseColor("#5B21B6"))
-                chip.background = outlinePill(surface, if (dark) Color.parseColor("#5B21B6") else Color.parseColor("#DDD6FE"))
+                val chip = label(s, 13f, if (dark) Color.parseColor("#BFE1FA") else Color.parseColor("#1B3A63"))
+                chip.background = outlinePill(surface, if (dark) Color.parseColor("#1B3A63") else Color.parseColor("#CFE3F5"))
                 chip.elevation = dp(1).toFloat()
                 chip.setPadding(dp(14), dp(7), dp(14), dp(7))
                 chip.setOnClickListener { Hub.sendText(peer, s) }
@@ -3183,7 +3262,7 @@ class MainActivity : Activity(), UiListener {
         sheet.isClickable = true
         val head = LinearLayout(this)
         head.gravity = Gravity.CENTER_VERTICAL
-        head.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB")))
+        head.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#3B8FD0"), Color.parseColor("#2563EB")))
         head.setPadding(dp(16), dp(36), dp(12), dp(14))
         head.addView(label("\uD83D\uDCDA " + tr("FSA AI Libraries"), 17f, Color.WHITE).apply { setTypeface(null, Typeface.BOLD) }, lp(0, W, 1f))
         val x = IconBtn(this, 1)
@@ -3558,7 +3637,7 @@ class MainActivity : Activity(), UiListener {
         v.isClickable = true
         v.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#1E1B4B"), Color.parseColor("#5B3FD6"))
+            intArrayOf(Color.parseColor("#0B2239"), Color.parseColor("#2F7DB8"))
         )
         gotFrame = false
         remoteIv = null
@@ -4317,7 +4396,7 @@ class MainActivity : Activity(), UiListener {
         root.isClickable = true
         root.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#1E1B4B"), Color.parseColor("#5B3FD6"))
+            intArrayOf(Color.parseColor("#0B2239"), Color.parseColor("#2F7DB8"))
         )
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -5233,6 +5312,7 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Snowfall" to "برف باری",
         "Gathering knowledge from around the world..." to "پوری دنیا سے علم جمع ہو رہا ہے...",
         "Searching the internet" to "انٹرنیٹ پر ڈھونڈ رہا ہے",
         "Searching the internet..." to "انٹرنیٹ پر ڈھونڈ رہا ہے...",
