@@ -695,7 +695,7 @@ class SplashView(ctx: Context) : View(ctx) {
         p.reset()
         p.isAntiAlias = true
         p.shader = LinearGradient(
-            0f, 0f, 0f, h, Color.parseColor("#042F2E"), Color.parseColor("#0F766E"), Shader.TileMode.CLAMP
+            0f, 0f, 0f, h, Color.parseColor("#1E1B4B"), Color.parseColor("#5B3FD6"), Shader.TileMode.CLAMP
         )
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
@@ -746,7 +746,7 @@ class SplashView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         p.shader = RadialGradient(
             cx - r * 0.35f, cy - r * 0.35f, r * 1.5f,
-            intArrayOf(Color.parseColor("#5EEAD4"), Color.parseColor("#0D9488"), Color.parseColor("#134E4A")),
+            intArrayOf(Color.parseColor("#A5B4FC"), Color.parseColor("#7C3AED"), Color.parseColor("#2A1F5C")),
             null, Shader.TileMode.CLAMP
         )
         c.drawCircle(cx, cy, r, p)
@@ -805,13 +805,13 @@ class SplashView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         p.color = Color.argb(240, 255, 255, 255)
         c.drawRoundRect(RectF(lx, y0 - bh / 2f, lx + bw, y0 + bh / 2f), 16f * d, 16f * d, p)
-        p.color = Color.parseColor("#99F6E4")
+        p.color = Color.parseColor("#C4B5FD")
         c.drawRoundRect(RectF(rxp, y0 - bh / 2f, rxp + bw, y0 + bh / 2f), 16f * d, 16f * d, p)
         for (i in 0..2) {
             val top = y0 - bh / 2f + (14f + i * 14f) * d
             p.color = Color.parseColor("#94A3B8")
             c.drawRoundRect(RectF(lx + 12f * d, top, lx + bw - 12f * d - i * 18f * d, top + 6f * d), 3f * d, 3f * d, p)
-            p.color = Color.parseColor("#0F766E")
+            p.color = Color.parseColor("#5B3FD6")
             c.drawRoundRect(RectF(rxp + 12f * d, top, rxp + bw - 12f * d - i * 18f * d, top + 6f * d), 3f * d, 3f * d, p)
         }
 
@@ -851,7 +851,7 @@ class SplashView(ctx: Context) : View(ctx) {
         p.strokeWidth = s * 0.22f
         p.strokeJoin = Paint.Join.ROUND
         p.strokeCap = Paint.Cap.ROUND
-        p.color = Color.parseColor("#0F766E")
+        p.color = Color.parseColor("#5B3FD6")
         c.drawPath(path, p)
 
         val u1 = (t * 5f) % 1f
@@ -873,28 +873,30 @@ class SplashView(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         p.color = Color.argb(60, 255, 255, 255)
         c.drawRoundRect(RectF(cx - barW / 2f, barY, cx + barW / 2f, barY + 4f * d), 2f * d, 2f * d, p)
-        p.color = Color.parseColor("#5EEAD4")
+        p.color = Color.parseColor("#A5B4FC")
         c.drawRoundRect(RectF(cx - barW / 2f, barY, cx - barW / 2f + barW * t, barY + 4f * d), 2f * d, 2f * d, p)
     }
 }
 
 @SuppressLint("MissingPermission")
 class MainActivity : Activity(), UiListener {
-    private val teal = Color.parseColor("#0F766E")
-    private val tealDark = Color.parseColor("#115E59")
-    private val tealLight = Color.parseColor("#CCFBF1")
+    private val teal = Color.parseColor("#5B3FD6")
+    private val tealDark = Color.parseColor("#3B1F9E")
+    private val tealLight = Color.parseColor("#EDE9FE")
     private val dark: Boolean get() = Hub.flag("dark", false)
-    private val surface: Int get() = if (dark) Color.parseColor("#1E293B") else Color.WHITE
-    private val pageBg: Int get() = if (dark) Color.parseColor("#0F172A") else Color.parseColor("#F1F5F9")
+    private val surface: Int get() = if (dark) Color.parseColor("#1B1830") else Color.WHITE
+    private val pageBg: Int get() = if (dark) Color.parseColor("#0F0D1C") else Color.parseColor("#F6F4FC")
     private val ink: Int get() = if (dark) Color.parseColor("#E2E8F0") else Color.parseColor("#0F172A")
     private val gray: Int get() = if (dark) Color.parseColor("#94A3B8") else Color.parseColor("#64748B")
-    private val line: Int get() = if (dark) Color.parseColor("#334155") else Color.parseColor("#E2E8F0")
-    private val btnBg: Int get() = if (dark) Color.parseColor("#134E4A") else tealLight
-    private val btnFg: Int get() = if (dark) Color.parseColor("#99F6E4") else tealDark
+    private val line: Int get() = if (dark) Color.parseColor("#2E2A4A") else Color.parseColor("#E7E3F3")
+    private val btnBg: Int get() = if (dark) Color.parseColor("#2A1F5C") else tealLight
+    private val btnFg: Int get() = if (dark) Color.parseColor("#C4B5FD") else tealDark
+    private val brand1 = Color.parseColor("#6D3BE0")
+    private val brand2 = Color.parseColor("#2B5FE8")
     private val green = Color.parseColor("#16A34A")
     private val red = Color.parseColor("#DC2626")
     private val palette = intArrayOf(
-        Color.parseColor("#0F766E"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"),
+        Color.parseColor("#5B3FD6"), Color.parseColor("#2563EB"), Color.parseColor("#9333EA"),
         Color.parseColor("#DB2777"), Color.parseColor("#EA580C"), Color.parseColor("#CA8A04"),
         Color.parseColor("#16A34A"), Color.parseColor("#0891B2")
     )
@@ -1014,6 +1016,14 @@ class MainActivity : Activity(), UiListener {
         return java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(ts))
     }
 
+    private fun brandCircle(): GradientDrawable {
+        val g = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(brand1, brand2))
+        g.shape = GradientDrawable.OVAL
+        return g
+    }
+
+    private fun brandBar(): GradientDrawable = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(brand1, brand2))
+
     private fun pillGrad(c1: String, c2: String): GradientDrawable {
         val g = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor(c1), Color.parseColor(c2)))
         g.cornerRadius = dp(18).toFloat()
@@ -1030,7 +1040,10 @@ class MainActivity : Activity(), UiListener {
 
     private fun bubbleShape(mine: Boolean, color: Int, grouped: Boolean): GradientDrawable {
         val g = GradientDrawable()
-        g.setColor(color)
+        if (mine && color == teal) {
+            g.orientation = GradientDrawable.Orientation.TL_BR
+            g.colors = intArrayOf(brand1, brand2)
+        } else g.setColor(color)
         val big = dp(18).toFloat()
         val tail = if (grouped) big else dp(4).toFloat()
         val tailRight = if (Hub.lang() == "ur") !mine else mine
@@ -1685,7 +1698,8 @@ class MainActivity : Activity(), UiListener {
 
     private fun simpleHeader(title: String, onBack: () -> Unit): View {
         val h = LinearLayout(this)
-        h.setBackgroundColor(teal)
+        h.background = brandBar()
+        h.elevation = dp(4).toFloat()
         h.gravity = Gravity.CENTER_VERTICAL
         h.setPadding(dp(8), dp(14), dp(12), dp(14))
         h.addView(label(backArrow(), 24f, Color.WHITE).apply {
@@ -1707,7 +1721,7 @@ class MainActivity : Activity(), UiListener {
 
         val header = LinearLayout(this)
         header.orientation = LinearLayout.VERTICAL
-        val hg = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(teal, tealDark))
+        val hg = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(brand1, brand2))
         val hr = dp(22).toFloat()
         hg.cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, hr, hr, hr, hr)
         header.background = hg
@@ -1778,7 +1792,7 @@ class MainActivity : Activity(), UiListener {
             val sel = i == tab
             tabTexts[i].setTextColor(if (sel) teal else gray)
             tabTexts[i].setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
-            tabIconViews[i].tint = if (sel) (if (dark) Color.parseColor("#99F6E4") else tealDark) else gray
+            tabIconViews[i].tint = if (sel) (if (dark) Color.parseColor("#C4B5FD") else tealDark) else gray
             tabPills[i].background = if (sel) rounded(btnBg, 16) else null
             if (sel) {
                 tabPills[i].scaleX = 0.6f
@@ -1858,7 +1872,8 @@ class MainActivity : Activity(), UiListener {
         f.addView(empty, FrameLayout.LayoutParams(M, M))
         val fab = label("+", 30f, Color.WHITE)
         fab.gravity = Gravity.CENTER
-        fab.background = circle(teal)
+        fab.background = brandCircle()
+        fab.elevation = dp(8).toFloat()
         fab.setOnClickListener { showAdd() }
         popIn(fab)
         pressable(fab)
@@ -1894,11 +1909,11 @@ class MainActivity : Activity(), UiListener {
         val unread = unreads[c.peerId] ?: 0
         val wrap = LinearLayout(this)
         wrap.orientation = LinearLayout.VERTICAL
-        wrap.background = rippleRow(surface)
+        wrap.background = rippleRow(if (c.peerId == Hub.AI_ID) (if (dark) Color.parseColor("#1D1745") else Color.parseColor("#F3EEFF")) else surface)
         val row = LinearLayout(this)
         row.gravity = Gravity.CENTER_VERTICAL
-        row.setPadding(dp(14), dp(10), dp(14), dp(10))
-        row.addView(avatar(c.name, c.peerId, 50, online))
+        row.setPadding(dp(14), dp(11), dp(14), dp(11))
+        row.addView(avatar(c.name, c.peerId, 52, online))
         val mid = LinearLayout(this)
         mid.orientation = LinearLayout.VERTICAL
         mid.setPadding(dp(12), 0, dp(8), 0)
@@ -1927,7 +1942,7 @@ class MainActivity : Activity(), UiListener {
         if (unread > 0) {
             val b = label(unread.toString(), 11f, Color.WHITE)
             b.gravity = Gravity.CENTER
-            b.background = rounded(teal, 10)
+            b.background = brandBar().apply { cornerRadius = dp(10).toFloat() }
             b.setPadding(dp(7), dp(1), dp(7), dp(1))
             right.addView(b, lp(W, W).apply { topMargin = dp(4) })
         }
@@ -2445,7 +2460,7 @@ class MainActivity : Activity(), UiListener {
         }
 
         val header = LinearLayout(this)
-        header.setBackgroundColor(teal)
+        header.background = brandBar()
         header.elevation = dp(4).toFloat()
         if (peer == Hub.AI_ID) {
             header.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#5B21B6"), Color.parseColor("#1D4ED8")))
@@ -2610,7 +2625,7 @@ class MainActivity : Activity(), UiListener {
             val netChip = label("", 13f, Color.WHITE)
             val setNetLabel = { netChip.text = "\uD83C\uDF10 " + tr("Online AI") + ": " + tr(if (Hub.flag("online_ai", true)) "On" else "Off") }
             setNetLabel()
-            netChip.background = pillGrad("#0D9488", "#0EA5E9")
+            netChip.background = pillGrad("#7C3AED", "#0EA5E9")
             netChip.setPadding(dp(14), dp(7), dp(14), dp(7))
             netChip.setOnClickListener {
                 Hub.setFlag("online_ai", !Hub.flag("online_ai", true))
@@ -2656,7 +2671,7 @@ class MainActivity : Activity(), UiListener {
         bar.addView(input, lp(0, W, 1f))
         val actionGlyph = GlyphView(this, 2)
         val action = FrameLayout(this)
-        action.background = if (peer == Hub.AI_ID) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#7C3AED"), Color.parseColor("#2563EB"))).apply { shape = GradientDrawable.OVAL } else circle(teal)
+        action.background = brandCircle()
         action.elevation = dp(3).toFloat()
         action.addView(actionGlyph, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         action.setOnClickListener {
@@ -3543,7 +3558,7 @@ class MainActivity : Activity(), UiListener {
         v.isClickable = true
         v.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#042F2E"), Color.parseColor("#0F766E"))
+            intArrayOf(Color.parseColor("#1E1B4B"), Color.parseColor("#5B3FD6"))
         )
         gotFrame = false
         remoteIv = null
@@ -3767,7 +3782,8 @@ class MainActivity : Activity(), UiListener {
         f.addView(lv, FrameLayout.LayoutParams(M, M))
         val fab = label("+", 30f, Color.WHITE)
         fab.gravity = Gravity.CENTER
-        fab.background = circle(teal)
+        fab.background = brandCircle()
+        fab.elevation = dp(8).toFloat()
         fab.setOnClickListener { addStatusMenu() }
         popIn(fab)
         pressable(fab)
@@ -4301,7 +4317,7 @@ class MainActivity : Activity(), UiListener {
         root.isClickable = true
         root.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#042F2E"), Color.parseColor("#0F766E"))
+            intArrayOf(Color.parseColor("#1E1B4B"), Color.parseColor("#5B3FD6"))
         )
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
