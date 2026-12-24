@@ -111,9 +111,29 @@ interface UiListener {
  * 5 file start, 6 file chunk, 7 file end, 8 hello("id\nname")
  * call state: 0 idle, 1 calling, 2 ringing, 3 in call
  */
+/** One open connection to a friend: Bluetooth or the internet relay. */
+interface Conn {
+    val inputStream: java.io.InputStream
+    val outputStream: java.io.OutputStream
+    fun close()
+    fun address(): String
+    fun isBonded(): Boolean
+}
+
+@SuppressLint("MissingPermission")
+class BtConn(private val s: BluetoothSocket) : Conn {
+    override val inputStream: java.io.InputStream get() = s.inputStream
+    override val outputStream: java.io.OutputStream get() = s.outputStream
+    override fun close() {
+        try { s.close() } catch (_: IOException) { }
+    }
+    override fun address(): String = try { s.remoteDevice.address } catch (e: Exception) { "" }
+    override fun isBonded(): Boolean = try { s.remoteDevice.bondState == BluetoothDevice.BOND_BONDED } catch (e: Exception) { false }
+}
+
 @SuppressLint("MissingPermission")
 class BtLink(
-    private val socket: BluetoothSocket,
+    private val conn: Conn,
     private val recvDir: File,
     val outgoing: Boolean,
     private val hello: ByteArray,
@@ -125,8 +145,8 @@ class BtLink(
         var lastPct = -1
     }
 
-    private val inp = DataInputStream(socket.inputStream)
-    private val out = DataOutputStream(socket.outputStream)
+    private val inp = DataInputStream(conn.inputStream)
+    private val out = DataOutputStream(conn.outputStream)
     private val writer = Executors.newSingleThreadExecutor()
     private val incoming = HashMap<Long, Incoming>()
     private val rate = 16000
@@ -199,17 +219,9 @@ class BtLink(
         writer.execute { send(15, b) }
     }
 
-    fun isBonded(): Boolean = try {
-        socket.remoteDevice.bondState == BluetoothDevice.BOND_BONDED
-    } catch (e: Exception) {
-        false
-    }
+    fun isBonded(): Boolean = conn.isBonded()
 
-    fun address(): String = try {
-        socket.remoteDevice.address
-    } catch (e: Exception) {
-        ""
-    }
+    fun address(): String = conn.address()
 
     fun start() {
         Thread {
@@ -238,7 +250,7 @@ class BtLink(
                 out.write(payload)
                 out.flush()
             } catch (e: Exception) {
-                try { socket.close() } catch (_: IOException) { }
+                conn.close()
             }
         }
     }
@@ -629,7 +641,7 @@ class BtLink(
         incoming.clear()
         writer.shutdown()
         vexec.shutdown()
-        try { socket.close() } catch (_: IOException) { }
+        conn.close()
         ev.onClosed()
     }
 }
@@ -1265,6 +1277,14 @@ object Hub {
         }
     }
 
+    fun getStr(k: String, d: String): String = prefs.getString(k, d) ?: d
+
+    fun putStr(k: String, v: String) {
+        prefs.edit().putString(k, v).apply()
+    }
+
+    fun hasLink(peer: String): Boolean = links[peer]?.alive == true
+
     fun init(ctx: Context) {
         if (inited) return
         inited = true
@@ -1283,6 +1303,7 @@ object Hub {
         Notif.init()
         try { purgeOldStatuses() } catch (_: Exception) { }
         try { ensureAi() } catch (_: Exception) { }
+        try { Net.start() } catch (_: Throwable) { }
     }
 
     private val rnd = java.security.SecureRandom()
@@ -1380,7 +1401,7 @@ object Hub {
                 server = ss
                 while (true) {
                     val s = ss.accept()
-                    attachSocket(s, false)
+                    attachConn(BtConn(s), false)
                 }
             } catch (e: Exception) {
                 try { server?.close() } catch (_: Exception) { }
@@ -1396,6 +1417,7 @@ object Hub {
     /** Wakes the connection loops up right now (app opened, Bluetooth turned on, friend added). */
     fun kick() {
         synchronized(kickLock) { kickLock.notifyAll() }
+        try { Net.dialAll() } catch (_: Throwable) { }
     }
 
     private fun waitKick(ms: Long) {
@@ -1425,6 +1447,7 @@ object Hub {
         if (db.contact(id) == null) db.saveContact(Contact(id, id, "", System.currentTimeMillis()))
         ui?.onContactsChanged()
         kick()
+        try { Net.dial(id, true) } catch (_: Throwable) { }
     }
 
     private fun dialLoop() {
@@ -1481,14 +1504,14 @@ object Hub {
                 try { s.close() } catch (_: IOException) { }
                 throw e
             }
-            attachSocket(s, true, manual)
+            attachConn(BtConn(s), true, manual)
             return true
         } catch (e: Exception) {
             return false
         }
     }
 
-    private fun attachSocket(s: BluetoothSocket, outgoing: Boolean, manual: Boolean = false) {
+    fun attachConn(s: Conn, outgoing: Boolean, manual: Boolean = false) {
         val h = LinkHandler()
         h.manual = manual
         val salt = ByteArray(16)
@@ -1505,7 +1528,7 @@ object Hub {
         if (h.link.secure) {
             // a later hello on an open link only changes the name
             if (h.peerId == id) {
-                db.saveContact(Contact(id, name, h.link.address(), System.currentTimeMillis()))
+                db.saveContact(Contact(id, name, h.link.address().ifEmpty { db.contact(id)?.address ?: "" }, System.currentTimeMillis()))
                 ui?.onContactsChanged()
             }
             return
@@ -1568,7 +1591,7 @@ object Hub {
             h.link.close()
             return
         }
-        val addr = h.link.address()
+        val addr = h.link.address().ifEmpty { c0?.address ?: "" }
         db.saveContact(Contact(id, name, addr, System.currentTimeMillis()))
         if (c0 == null || c0.pub.isEmpty()) db.setPub(id, pubB64)
         if (c0 == null && !h.manual && !h.link.isBonded()) db.setReq(id, true)
@@ -3505,6 +3528,342 @@ object Xlate {
     }
 }
 
+
+// ======================= Internet link (relay server) =======================
+
+/** A friend connection that travels through the relay server instead of Bluetooth. */
+class NetConn(val sid: String) : Conn {
+    private val q = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    private val endMark = ByteArray(0)
+    @Volatile private var closed = false
+    private val sidBytes = ByteArray(8) { sid.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+    fun push(b: ByteArray) {
+        if (!closed) q.add(b)
+    }
+
+    fun remoteClosed() {
+        if (!closed) {
+            closed = true
+            q.add(endMark)
+        }
+    }
+
+    override val inputStream: java.io.InputStream = object : java.io.InputStream() {
+        private var cur: ByteArray? = null
+        private var pos = 0
+        private var eof = false
+
+        private fun fill(): Boolean {
+            while (true) {
+                val c = cur
+                if (c != null && pos < c.size) return true
+                if (eof) return false
+                val nx = try {
+                    q.take()
+                } catch (e: InterruptedException) {
+                    eof = true
+                    return false
+                }
+                if (nx.isEmpty()) {
+                    eof = true
+                    return false
+                }
+                cur = nx
+                pos = 0
+            }
+        }
+
+        override fun read(): Int {
+            if (!fill()) return -1
+            return cur!![pos++].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (!fill()) return -1
+            val c = cur!!
+            val n = Math.min(len, c.size - pos)
+            System.arraycopy(c, pos, b, off, n)
+            pos += n
+            return n
+        }
+    }
+
+    override val outputStream: java.io.OutputStream = object : java.io.OutputStream() {
+        private val buf = java.io.ByteArrayOutputStream()
+
+        private fun sendBuf() {
+            if (buf.size() == 0) return
+            val data = buf.toByteArray()
+            buf.reset()
+            val f = ByteArray(8 + data.size)
+            System.arraycopy(sidBytes, 0, f, 0, 8)
+            System.arraycopy(data, 0, f, 8, data.size)
+            Net.sendBin(f)
+        }
+
+        override fun write(b: Int) {
+            synchronized(this) { buf.write(b) }
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            synchronized(this) {
+                buf.write(b, off, len)
+                if (buf.size() >= 12288) sendBuf()
+            }
+        }
+
+        override fun flush() {
+            synchronized(this) { sendBuf() }
+        }
+    }
+
+    override fun close() {
+        if (!closed) {
+            closed = true
+            q.add(endMark)
+        }
+        Net.sendEnd(sid)
+        Net.drop(sid)
+    }
+
+    override fun address(): String = ""
+
+    override fun isBonded(): Boolean = false
+}
+
+object Net {
+    @Volatile var connected = false
+    @Volatile var status = "Off"
+    @Volatile var onStatus: (() -> Unit)? = null
+    @Volatile private var ws: okhttp3.WebSocket? = null
+    private var client: okhttp3.OkHttpClient? = null
+    private val conns = java.util.concurrent.ConcurrentHashMap<String, NetConn>()
+    private val dialPeer = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val lastDial = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val offUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private var retry = 0
+    @Volatile private var connecting = false
+    private var ticking = false
+    private val h = android.os.Handler(android.os.Looper.getMainLooper())
+    private val rnd = java.security.SecureRandom()
+
+    fun url(): String = Hub.getStr("net_url", "").trim()
+
+    fun enabled(): Boolean = Hub.flag("net_on", false) && url().isNotEmpty()
+
+    private fun token(): String {
+        var t = Hub.getStr("net_tok", "")
+        if (t.isEmpty()) {
+            val b = ByteArray(16)
+            rnd.nextBytes(b)
+            t = b.joinToString("") { "%02x".format(it) }
+            Hub.putStr("net_tok", t)
+        }
+        return t
+    }
+
+    private fun setStatus(s: String) {
+        status = s
+        onStatus?.invoke()
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (enabled()) {
+                if (connected) dialAll() else if (ws == null && !connecting) start()
+                h.postDelayed(this, 15000)
+            } else ticking = false
+        }
+    }
+
+    fun start() {
+        if (!enabled()) {
+            stop()
+            return
+        }
+        if (!ticking) {
+            ticking = true
+            h.postDelayed(tick, 15000)
+        }
+        if (ws != null || connecting) return
+        connect()
+    }
+
+    fun stop() {
+        try {
+            ws?.close(1000, null)
+        } catch (e: Throwable) {
+        }
+        ws = null
+        connected = false
+        connecting = false
+        for (c in conns.values) c.remoteClosed()
+        conns.clear()
+        setStatus("Off")
+    }
+
+    fun restart() {
+        stop()
+        retry = 0
+        start()
+    }
+
+    private fun connect() {
+        connecting = true
+        setStatus("Connecting...")
+        val c = client ?: okhttp3.OkHttpClient.Builder()
+            .pingInterval(25, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .build().also { client = it }
+        val req = try {
+            okhttp3.Request.Builder().url(url()).build()
+        } catch (e: Exception) {
+            connecting = false
+            setStatus("Bad address")
+            return
+        }
+        ws = c.newWebSocket(req, object : okhttp3.WebSocketListener() {
+            override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                val j = org.json.JSONObject()
+                j.put("t", "reg")
+                j.put("id", Hub.myId)
+                j.put("tok", token())
+                webSocket.send(j.toString())
+            }
+
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                handleText(webSocket, text)
+            }
+
+            override fun onMessage(webSocket: okhttp3.WebSocket, bytes: okio.ByteString) {
+                val b = bytes.toByteArray()
+                if (b.size <= 8) return
+                val sid = b.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }
+                conns[sid]?.push(b.copyOfRange(8, b.size))
+            }
+
+            override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                lost(webSocket)
+            }
+
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                lost(webSocket)
+            }
+        })
+    }
+
+    private fun handleText(w: okhttp3.WebSocket, text: String) {
+        try {
+            val j = org.json.JSONObject(text)
+            when (j.optString("t")) {
+                "ok" -> {
+                    connected = true
+                    connecting = false
+                    retry = 0
+                    setStatus("Connected")
+                    dialAll()
+                }
+                "bad" -> {
+                    connecting = false
+                    setStatus("This ID is already used with another key")
+                    try {
+                        w.close(1000, null)
+                    } catch (e: Throwable) {
+                    }
+                }
+                "in" -> {
+                    val sid = j.getString("sid")
+                    val conn = NetConn(sid)
+                    conns[sid] = conn
+                    Hub.attachConn(conn, false)
+                }
+                "off" -> {
+                    val sid = j.getString("sid")
+                    val peer = dialPeer.remove(sid)
+                    if (peer != null) offUntil[peer] = System.currentTimeMillis() + 40000L
+                    conns.remove(sid)?.remoteClosed()
+                }
+                "end" -> {
+                    val sid = j.getString("sid")
+                    conns.remove(sid)?.remoteClosed()
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun lost(w: okhttp3.WebSocket) {
+        if (ws != null && w !== ws) return
+        ws = null
+        connected = false
+        connecting = false
+        for (c in conns.values) c.remoteClosed()
+        conns.clear()
+        if (!enabled()) {
+            setStatus("Off")
+            return
+        }
+        setStatus("Offline - retrying")
+        retry++
+        h.postDelayed({ start() }, Math.min(30000L, 2000L * retry))
+    }
+
+    fun sendBin(frame: ByteArray) {
+        try {
+            ws?.send(okio.ByteString.of(*frame))
+        } catch (e: Throwable) {
+        }
+    }
+
+    fun sendEnd(sid: String) {
+        try {
+            val j = org.json.JSONObject()
+            j.put("t", "end")
+            j.put("sid", sid)
+            ws?.send(j.toString())
+        } catch (e: Throwable) {
+        }
+    }
+
+    fun drop(sid: String) {
+        conns.remove(sid)
+        dialPeer.remove(sid)
+    }
+
+    fun dialAll() {
+        if (!connected) return
+        try {
+            for (c in Hub.db.contacts()) {
+                if (c.blocked) continue
+                if (c.peerId.length == 8 && c.peerId.all { it.isDigit() }) dial(c.peerId, false)
+            }
+        } catch (e: Throwable) {
+        }
+    }
+
+    fun dial(peer: String, manual: Boolean) {
+        if (!connected) return
+        if (Hub.hasLink(peer)) return
+        val now = System.currentTimeMillis()
+        if (!manual && now < (offUntil[peer] ?: 0L)) return
+        if (now - (lastDial[peer] ?: 0L) < 20000L && !manual) return
+        lastDial[peer] = now
+        val b = ByteArray(8)
+        rnd.nextBytes(b)
+        val sid = b.joinToString("") { "%02x".format(it) }
+        val conn = NetConn(sid)
+        conns[sid] = conn
+        dialPeer[sid] = peer
+        val j = org.json.JSONObject()
+        j.put("t", "dial")
+        j.put("to", peer)
+        j.put("sid", sid)
+        ws?.send(j.toString())
+        Hub.attachConn(conn, true, manual)
+    }
+}
 
 // ======================= Online helpers: online AI answers and background learning =======================
 

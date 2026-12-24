@@ -2232,6 +2232,50 @@ class MainActivity : Activity(), UiListener {
         }
         wr.addView(ws)
         gen.addView(wr)
+        val ni = LinearLayout(this)
+        ni.orientation = LinearLayout.VERTICAL
+        ni.setPadding(0, dp(12), 0, dp(4))
+        ni.addView(label("Internet messaging and calls", 15f, ink).apply { setTypeface(null, Typeface.BOLD) })
+        ni.addView(label("Chat and call your friends over the internet too. This needs a free relay server (one-time setup).", 12f, gray).apply { setPadding(0, dp(2), 0, dp(6)) })
+        val nrow = LinearLayout(this)
+        nrow.gravity = Gravity.CENTER_VERTICAL
+        nrow.addView(label("Use the internet", 15f, ink), lp(0, W, 1f))
+        val nsw = Switch(this)
+        nsw.isChecked = Hub.flag("net_on", false)
+        nrow.addView(nsw)
+        ni.addView(nrow)
+        val netUrl = EditText(this)
+        netUrl.setText(Net.url())
+        netUrl.hint = "wss://your-server.example.com"
+        netUrl.setSingleLine()
+        netUrl.textSize = 14f
+        netUrl.setTextColor(ink)
+        netUrl.setHintTextColor(gray)
+        netUrl.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        netUrl.background = outlinePill(surface, line, 12)
+        netUrl.setPadding(dp(12), dp(10), dp(12), dp(10))
+        ni.addView(netUrl, lp(M, W).apply { topMargin = dp(8) })
+        val netSt = label(tr(Net.status), 12f, teal)
+        netSt.setPadding(0, dp(6), 0, dp(4))
+        ni.addView(netSt)
+        Net.onStatus = { runOnUiThread { netSt.text = tr(Net.status) } }
+        val nbtn = LinearLayout(this)
+        val bSave = btn("Save and connect", btnBg, btnFg) {
+            Hub.putStr("net_url", netUrl.text.toString().trim())
+            Hub.setFlag("net_on", nsw.isChecked)
+            Net.restart()
+            toast(if (nsw.isChecked) "Connecting..." else "Internet is off")
+        }
+        bSave.textSize = 12f
+        nbtn.addView(bSave, lp(0, W, 1f).apply { rightMargin = dp(6) })
+        val bHow = btn("How to set up the server", btnBg, btnFg) {
+            val howEn = "1) Create a free account on replit.com (or render.com).\n2) Create a Node.js project and upload the two files server.js and package.json (they come with this update).\n3) In the console run: npm install, then press Run (on Render the start command is: node server.js).\n4) Copy the public web address, change https:// to wss:// and paste it here.\n5) Turn on Use the internet and tap Save and connect. Do the same on your friend's phone with the same address.\nFree servers can sleep when not used, so the first connection may take up to a minute. Messages stay end-to-end encrypted; the server only passes them along."
+            dlg().setTitle(tr("How to set up the server")).setMessage(if (Hub.lang() == "ur") tr("NET_HOWTO") else howEn).setPositiveButton("OK", null).show()
+        }
+        bHow.textSize = 12f
+        nbtn.addView(bHow, lp(0, W, 1f).apply { leftMargin = dp(6) })
+        ni.addView(nbtn, lp(M, W))
+        gen.addView(ni)
         val nr = LinearLayout(this)
         nr.gravity = Gravity.CENTER_VERTICAL
         nr.setPadding(0, dp(10), 0, dp(2))
@@ -5312,6 +5356,19 @@ object I18n {
         "Save to phone" to "فون میں محفوظ کریں",
         "Cancel sending" to "بھیجنا منسوخ کریں",
         "Delete" to "حذف کریں",
+        "Internet messaging and calls" to "انٹرنیٹ پر میسج اور کال",
+        "Chat and call your friends over the internet too. This needs a free relay server (one-time setup)." to "اپنے دوستوں سے انٹرنیٹ پر بھی چیٹ اور کال کریں۔ اس کے لیے ایک مفت ریلے سرور چاہیے (صرف ایک بار سیٹ اپ)۔",
+        "Use the internet" to "انٹرنیٹ استعمال کریں",
+        "Save and connect" to "محفوظ کریں اور جوڑیں",
+        "How to set up the server" to "سرور کیسے بنائیں",
+        "Off" to "بند",
+        "Connecting..." to "جڑ رہا ہے...",
+        "Connected" to "جڑا ہوا ہے",
+        "Offline - retrying" to "جڑا نہیں، دوبارہ کوشش",
+        "Bad address" to "پتہ درست نہیں",
+        "This ID is already used with another key" to "یہ ID کسی اور چابی کے ساتھ پہلے سے استعمال میں ہے",
+        "Internet is off" to "انٹرنیٹ بند ہے",
+        "NET_HOWTO" to "1) replit.com (یا render.com) پر مفت اکاؤنٹ بنائیں۔\n2) Node.js پراجیکٹ بنا کر دو فائلیں server.js اور package.json اپلوڈ کریں (یہ اس اپڈیٹ کے ساتھ آتی ہیں)۔\n3) کنسول میں چلائیں: npm install، پھر Run دبائیں (Render پر اسٹارٹ کمانڈ: node server.js)۔\n4) عوامی ویب ایڈریس کاپی کریں، https:// کو wss:// سے بدلیں اور یہاں پیسٹ کریں۔\n5) "انٹرنیٹ استعمال کریں" آن کر کے "محفوظ کریں اور جوڑیں" دبائیں۔ یہی اپنے دوست کے فون پر اسی ایڈریس کے ساتھ کریں۔\nمفت سرور استعمال نہ ہونے پر سو سکتے ہیں، اس لیے پہلا کنکشن ایک منٹ تک لے سکتا ہے۔ میسج پھر بھی اینڈ ٹو اینڈ انکرپٹڈ رہتے ہیں؛ سرور انہیں صرف آگے پہنچاتا ہے۔",
         "Snowfall" to "برف باری",
         "Gathering knowledge from around the world..." to "پوری دنیا سے علم جمع ہو رہا ہے...",
         "Searching the internet" to "انٹرنیٹ پر ڈھونڈ رہا ہے",
