@@ -5,17 +5,47 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Arrange project
         run: |
           mkdir -p app/src/main/java/com/aoun/btchat
           mv AndroidManifest.xml app/src/main/
           mv MainActivity.kt BtLink.kt app/src/main/java/com/aoun/btchat/
+          rm -f OnnxSd.kt
           mv app-build.gradle.kts app/build.gradle.kts
+      - name: Winter app icon
+        run: |
+          R=app/src/main/res
+          M=app/src/main/AndroidManifest.xml
+          if [ -f ic_192.png ]; then
+            rm -f $R/mipmap-*/ic_launcher*
+            for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              d=${pair%%:*}
+              s=${pair##*:}
+              mkdir -p $R/mipmap-$d
+              cp ic_$s.png $R/mipmap-$d/ic_launcher.png
+              cp ic_$s.png $R/mipmap-$d/ic_launcher_round.png
+            done
+            sed -i -E 's# android:(icon|roundIcon)="[^"]*"##g' $M
+            sed -i 's#<application#<application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"#' $M
+            grep -n "android:icon" $M || echo "WARNING: manifest has no android:icon"
+            ls -la $R/mipmap-*/ | head -30
+          else
+            echo "No icon files found, keeping the old icon"
+          fi
+      - name: Internet permission
+        run: |
+          M=app/src/main/AndroidManifest.xml
+          grep -q "android.permission.INTERNET" $M || sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET" /><application#' $M
+          grep -q "android.permission.ACCESS_NETWORK_STATE" $M || sed -i 's#<application#<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /><application#' $M
+          grep -n "permission.INTERNET" $M || echo "WARNING: no INTERNET permission"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,36 +53,60 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Build safe APK
-        run: gradle assembleDebug -Pimagegen=false --console=plain
-      - name: Keep safe APK
+      - name: Build APK (falls back to the last good build if the new code fails)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          gradle assembleDebug --console=plain > build.log 2>&1
+          if [ $? -ne 0 ]; then
+            MSG=$(grep -E "^e: |What went wrong|error:" -A2 build.log | head -40 | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=New code failed to build. Using the last good build::$MSG"
+            echo "Code: fallback (last good build, new code failed)" > /tmp/code.txt
+            GOOD=""
+            for T in $(gh release list --limit 20 --json tagName -q '.[].tagName'); do
+              BODY=$(gh release view "$T" --json body -q .body)
+              if ! echo "$BODY" | grep -q "Code: fallback"; then
+                SHA=$(gh release view "$T" --json targetCommitish -q .targetCommitish)
+                if echo "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+                  GOOD=$SHA
+                  break
+                fi
+              fi
+            done
+            if [ -z "$GOOD" ]; then GOOD=928521c; fi
+            echo "Restoring code from $GOOD"
+            D=app/src/main/java/com/aoun/btchat
+            git show $GOOD:BtLink.kt > $D/BtLink.kt
+            git show $GOOD:MainActivity.kt > $D/MainActivity.kt
+            git show $GOOD:app-build.gradle.kts > app/build.gradle.kts
+            gradle assembleDebug --console=plain
+            exit $?
+          fi
+          echo "Code: new" > /tmp/code.txt
+          exit 0
+      - name: Check the icon inside the APK
+        run: |
+          set +e
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          if [ -f ic_192.png ]; then
+            EXP=$(sha256sum ic_192.png | cut -d' ' -f1)
+            GOT=$(unzip -p $APK 'res/mipmap-xxxhdpi*/ic_launcher.png' 2>/dev/null | sha256sum | cut -d' ' -f1)
+            unzip -l $APK | grep -i "ic_launcher"
+            if [ "$EXP" = "$GOT" ]; then echo "Winter icon: INCLUDED" > /tmp/icon.txt; else echo "Winter icon: NOT FOUND IN APK" > /tmp/icon.txt; fi
+          else
+            echo "Winter icon: ic_192.png NOT UPLOADED" > /tmp/icon.txt
+          fi
+          cat /tmp/icon.txt
+          exit 0
+      - name: Keep normal APK
         run: cp app/build/outputs/apk/debug/app-debug.apk app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: BtChat-APK
           path: app-debug.apk
-      - name: Publish safe APK to Releases
+      - name: Publish APK to Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" app-debug.apk --target "${{ github.sha }}" --title "BT Chat build ${{ github.run_number }}" --notes "app-debug.apk = normal build. app-engine.apk (if present) = build with the realistic picture engine." --latest
-      - name: Add OpenCL libraries to manifest
-        continue-on-error: true
-        run: |
-          sed -i 's#</application>#    <uses-native-library android:name="libOpenCL.so" android:required="false" />\n    <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />\n    <uses-native-library android:name="libOpenCL-car.so" android:required="false" />\n    </application>#' app/src/main/AndroidManifest.xml
-      - name: Try build with picture engine
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          gradle assembleDebug -Pimagegen=true --console=plain > engine.log 2>&1
-          if [ $? -eq 0 ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk app-engine.apk
-            gh release upload "build-${{ github.run_number }}" app-engine.apk
-            echo "Engine build OK"
-          else
-            MSG=$(grep -E "^e: |What went wrong|Duplicate|requires|Could not|error:" -A3 engine.log | head -40 | sed ':a;N;$!ba;s/\n/%0A/g')
-            echo "::error title=Picture engine build failed::$MSG"
-          fi
-          exit 0
+          gh release create "build-${{ github.run_number }}" app-debug.apk --target "${{ github.sha }}" --title "BT Chat build ${{ github.run_number }}" --notes "Debug build. $(cat /tmp/icon.txt). $(cat /tmp/code.txt)" --latest
